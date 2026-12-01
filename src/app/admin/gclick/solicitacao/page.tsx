@@ -1,12 +1,12 @@
 import Link from 'next/link';
 import { exigirUsuario } from '@/lib/session';
 import { statusGclick } from '@/lib/services/gclick';
-import { diagnosticoSolicitacao, lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, type ItemSolicitacao, type PreviaSolicitacao } from '@/lib/services/gclick-solicitacao';
+import { CODIGO_SONDA, diagnosticoSolicitacao, lerSonda, lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, type ItemSolicitacao, type PreviaSolicitacao } from '@/lib/services/gclick-solicitacao';
 import { digisacPronto } from '@/lib/services/digisac';
 import { mesPorExtenso } from '@/lib/services/integracao';
 import { mensagemDeErro } from '@/lib/actions-util';
 import { Avisos, Topo } from '../../../components';
-import { acaoEnviarGclick, acaoEnviarWhatsapp, acaoSalvarAgenda } from './actions';
+import { acaoEnviarGclick, acaoEnviarWhatsapp, acaoSalvarAgenda, acaoSondarV2 } from './actions';
 import { BotaoConfirmar } from './BotaoConfirmar';
 import { EditorSolicitacao } from './EditorSolicitacao';
 
@@ -35,7 +35,7 @@ const pendentes = (l: ItemSolicitacao[], comGclick = false) => l.filter((x) => x
 export default async function Solicitacao({ searchParams }: { searchParams: Promise<{ competencia?: string; buscar?: string; erro?: string; ok?: string; diag?: string }> }) {
   const u = await exigirUsuario('admin'); const sp = await searchParams;
   const opcoes = competencias(); const comp = sp.competencia && /^\d{4}-\d{2}$/.test(sp.competencia) ? sp.competencia : opcoes[1];
-  const [st, cfg, zap, { agenda, ultima }] = await Promise.all([statusGclick(u), lerConfigSolicitacao(), digisacPronto(), lerAgenda()]);
+  const [st, cfg, zap, { agenda, ultima }, sonda] = await Promise.all([statusGclick(u), lerConfigSolicitacao(), digisacPronto(), lerAgenda(), lerSonda()]);
   const prox = agenda.ativo ? proximoEnvio(agenda, ultima) : null;
   let p: PreviaSolicitacao | null = null, erro = '';
   if (st.ligado && sp.buscar) { try { p = await previaSolicitacao(u, comp); } catch (e) { erro = mensagemDeErro(e); } }
@@ -110,6 +110,13 @@ export default async function Solicitacao({ searchParams }: { searchParams: Prom
         try { const d = await diagnosticoSolicitacao(u, comp); return <><p><strong>{d.total}</strong> tarefa(s) encontradas.</p><pre className="diag-json" style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 520, overflow: 'auto' }}>{JSON.stringify({ tarefa: d.tarefa, atividades: d.atividades }, null, 2)}</pre></>; }
         catch (e) { return <p className="sol-erro">{mensagemDeErro(e)}</p>; }
       })() : <Link className="btn" href={`?competencia=${comp}&diag=1#diag`}>Ver atividades no G-Click</Link>}
+      <h3 style={{ marginTop: 24 }}>A API de baixa (v2) aceita a chave do escritório?</h3>
+      <p className="soon">Manda ao G-Click um código de atividade que <strong>não existe</strong> (&quot;{CODIGO_SONDA}&quot;), na 1ª tarefa de {mesPorExtenso(comp)}: o G-Click não tem o que marcar e só responde se a API de baixa está liberada para a chave de vocês. Nada é marcado e nenhum e-mail sai.</p>
+      <form action={acaoSondarV2}><input type="hidden" name="competencia" value={comp} /><button>Testar a API de baixa (não marca nada)</button></form>
+      {sonda && <div style={{ marginTop: 12 }}>
+        <p className={sonda.liberada === false ? 'sol-erro' : sonda.liberada ? 'sol-ok' : ''}><strong>Resultado ({new Date(sonda.em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}):</strong> {sonda.conclusao}</p>
+        <pre className="diag-json" style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 320, overflow: 'auto' }}>{JSON.stringify(sonda.tentativas, null, 2)}</pre>
+      </div>}
     </section>}
   </main></>);
 }

@@ -9,7 +9,7 @@ vi.mock('../src/lib/services/digisac', () => ({
 }));
 import { getPool, query } from '../src/lib/db';
 import { limparMemoriaGclick, salvarAcessoGclick } from '../src/lib/services/gclick';
-import { enviarPorGclick, enviarPorWhatsapp, executarAgenda, lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, salvarAgenda, salvarConfigSolicitacao } from '../src/lib/services/gclick-solicitacao';
+import { CODIGO_SONDA, enviarPorGclick, enviarPorWhatsapp, executarAgenda, interpretarSonda, lerAgenda, lerConfigSolicitacao, lerSonda, previaSolicitacao, proximoEnvio, salvarAgenda, salvarConfigSolicitacao, sondarBaixaV2 } from '../src/lib/services/gclick-solicitacao';
 import type { Actor } from '../src/lib/errors';
 
 let admin: Actor; let posts: Record<string, string>[]; let estado: Record<string, { c?: string; e?: string }>; let ignorarN = false;
@@ -132,6 +132,35 @@ describe('G-Click: solicitação de documentos', () => {
     await query(`DELETE FROM gclick_envios`); estado = {};
     const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: true });
     expect(r.primeiroErro).toMatch(/nenhuma atividade com o código de integração "ERRADO"/);
+  });
+  it('teste da API v2: manda um código inexistente com o usuário configurado e com gclickbot, e lê a resposta', async () => {
+    await salvarConfigSolicitacao(admin, { sistema: '', usuario: 'G-Click-bot', tarefa: NOME, mensagem: '' });
+    const v2: Record<string, string>[] = [];
+    const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/v2/atividades/resposta')) {
+        const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; v2.push(b);
+        return b.usuario === 'gclickbot' ? resp(404, { mensagem: 'Não foi encontrada nenhuma atividade para processar' }) : resp(404, { mensagem: `Usuário ${b.usuario} não foi encontrado na base de dados do cliente.` });
+      }
+      return orig(url, init);
+    });
+    const r = await sondarBaixaV2(admin, '2026-11', new Date('2026-12-01T13:00:00Z'));
+    expect(v2).toEqual([
+      { inscricao: '11222333000181', idAtividade: CODIGO_SONDA, competencia: '202611', usuario: 'G-Click-bot', status: 'REALIZAR' },
+      { inscricao: '11222333000181', idAtividade: CODIGO_SONDA, competencia: '202611', usuario: 'gclickbot', status: 'REALIZAR' },
+    ]);
+    expect(r.liberada).toBe(true); expect(r.conclusao).toMatch(/ACEITOU a chave do escritório/);
+    expect(await lerSonda()).toMatchObject({ liberada: true, tarefa: '4.1', competencia: '2026-11' });
+    expect(posts).toEqual([]); // nada foi marcado
+    f.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/v2/atividades/resposta') ? resp(500, '{"traceId":"zz9","error":"Internal Server Error"}') : orig(url, init));
+    expect(await sondarBaixaV2(admin, '2026-11')).toMatchObject({ liberada: false, conclusao: expect.stringMatching(/erro interno 500 \(código de rastreio zz9\)/) });
+    await expect(sondarBaixaV2({ id: admin.id, papel: 'cliente' }, '2026-11')).rejects.toMatchObject({ code: 'proibido' });
+  });
+  it('teste da API v2: interpretação das respostas', () => {
+    expect(interpretarSonda(403, '{"mensagem":"Sistema não autorizado"}', 'x').liberada).toBe(false);
+    expect(interpretarSonda(401, '', 'x').liberada).toBe(false);
+    expect(interpretarSonda(404, '{"mensagem":"Não foi encontrado nenhum cliente com o CNPJ informado"}', 'x').liberada).toBe(true);
+    expect(interpretarSonda(400, '{"mensagem":"Campo sistema é obrigatório"}', 'x')).toEqual({ liberada: null, conclusao: 'O G-Click respondeu 400: Campo sistema é obrigatório.' });
   });
   it('e-mail: dá o ✔ com os campos certos; pula quem já tem ✔; não repete no 2º clique', async () => {
     await salvarConfigSolicitacao(admin, { sistema: 'SIS9', usuario: '', tarefa: NOME, mensagem: '' });

@@ -2,7 +2,7 @@
 import { redirect } from 'next/navigation';
 import { exigirUsuario } from '@/lib/session';
 import { executar, mensagemDeErro, recarregar } from '@/lib/actions-util';
-import { enviarPorGclick, enviarPorWhatsapp, salvarAgenda, salvarConfigSolicitacao, type Resultado } from '@/lib/services/gclick-solicitacao';
+import { enviarPorGclick, enviarPorWhatsapp, salvarAgenda, salvarConfigSolicitacao, sondarBaixaV2, type Resultado } from '@/lib/services/gclick-solicitacao';
 
 const s = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const V = '/admin/gclick/solicitacao';
@@ -25,4 +25,8 @@ export async function acaoSalvarAgenda(fd: FormData) {
   const u = await exigirUsuario('admin'); const ativo = s(fd, 'ativo') === '1';
   await executar(`${V}?competencia=${comp(fd)}#agenda`, ativo ? 'Envio automático ligado.' : 'Envio automático desligado.', () =>
     salvarAgenda(u, { ativo, dia: Number(s(fd, 'dia')), hora: Number(s(fd, 'hora')), email: s(fd, 'email') === '1', whatsapp: s(fd, 'whatsapp') === '1' }));
+}
+export async function acaoSondarV2(fd: FormData) {
+  const u = await exigirUsuario('admin');
+  await executar(`${V}?competencia=${comp(fd)}#diag`, 'Teste da API de baixa feito: veja o resultado no Diagnóstico.', () => sondarBaixaV2(u, comp(fd)));
 }

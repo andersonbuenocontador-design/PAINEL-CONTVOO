@@ -367,3 +367,59 @@ export async function diagnosticoSolicitacao(actor: Actor, competencia: string) 
   const atividades = await gclickGet<unknown>(t, `/tarefas/${encodeURIComponent(tarefa.id)}/atividades`);
   return { competencia: comp, total: tarefas.length, tarefa, atividades };
 }
+
+/* ---------- Teste da API de baixa v2 (não marca nada) ----------
+   Manda à /v2/atividades/resposta um código de atividade que NÃO existe: o G-Click não tem o que realizar e só responde
+   se aceita a chave do escritório ("nenhuma atividade para processar") ou se a API é só para parceiros (401/403/500). */
+export const CODIGO_SONDA = 'PAINEL-TESTE-NAO-EXISTE';
+export type Sonda = { em: string; competencia: string; tarefa: string | null; tentativas: { usuario: string; sistema: boolean; status: number; corpo: string }[]; conclusao: string; liberada: boolean | null };
+const SONDA = 'gclick_sonda_v2';
+
+/** Lê o que a resposta do G-Click quer dizer. `liberada`: true = a v2 aceita a chave do escritório; false = só parceiros; null = não deu para saber. */
+export function interpretarSonda(status: number, corpo: string, usuario: string): { conclusao: string; liberada: boolean | null } {
+  const msg = corpo.match(/"mensagem"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.match(/"msg"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.slice(0, 200);
+  if (status === 404 && /nenhuma atividade/i.test(msg)) return { liberada: true, conclusao: `A API de baixa v2 ACEITOU a chave do escritório (respondeu "${msg}"). Para dar o ✔ só faltam os códigos de integração das atividades na obrigação.` };
+  if (status === 404 && /usu[aá]rio/i.test(msg)) return { liberada: true, conclusao: `A API v2 aceitou a chave, mas o usuário "${usuario}" não existe no G-Click (respondeu "${msg}"). Use outro nome de usuário.` };
+  if (status === 404 && /cliente/i.test(msg)) return { liberada: true, conclusao: `A API v2 aceitou a chave, mas não achou o cliente pelo CNPJ (respondeu "${msg}").` };
+  if (status === 400 && /mais de um cliente/i.test(msg)) return { liberada: true, conclusao: `A API v2 aceitou a chave (respondeu "${msg}").` };
+  if (status === 401 || status === 403) return { liberada: false, conclusao: `A API v2 RECUSOU a chave do escritório (erro ${status}${msg ? `: ${msg}` : ''}). Ela é só para sistemas parceiros.` };
+  if (status >= 500) { const tr = rastreioGclick(corpo); return { liberada: false, conclusao: `A API v2 deu erro interno ${status}${tr ? ` (código de rastreio ${tr})` : ''}: igual à API de parceiros, ela não aceita a chave do escritório sem o código de "sistema".` }; }
+  if (status >= 200 && status < 300) return { liberada: true, conclusao: `A API v2 respondeu ${status} (${msg}). Inesperado com um código inexistente: confira no G-Click se alguma atividade mudou.` };
+  return { liberada: null, conclusao: `O G-Click respondeu ${status}: ${msg || 'sem detalhe'}.` };
+}
+
+export async function lerSonda(): Promise<Sonda | null> {
+  const v = (await query(`SELECT valor FROM configuracoes WHERE chave=$1`, [SONDA])).rows[0]?.valor as string | undefined;
+  try { return v ? (JSON.parse(v) as Sonda) : null; } catch { return null; }
+}
+
+/** Testa a v2 com o usuário configurado e, se for diferente, com "gclickbot". Guarda o resultado para a tela. */
+export async function sondarBaixaV2(actor: Actor, competencia: string, agora = new Date()): Promise<Sonda> {
+  exigirAdmin(actor); const comp = competenciaSchema.parse(competencia);
+  const cfg = await lerConfigSolicitacao(); const t = await token(await credOuErro());
+  const tarefas = await tarefasDaCompetencia(t, cfg.tarefa, comp);
+  const tarefa = tarefas.find((x) => ABERTA.has(x.status) && soDigitos(x.clienteInscricao ?? '').length >= 11) ?? tarefas.find((x) => soDigitos(x.clienteInscricao ?? '').length >= 11);
+  if (!tarefa) throw new AppError(`Nenhuma tarefa "${cfg.tarefa}" com CNPJ/CPF em ${mesPorExtenso(comp)} para testar.`);
+  const usuarios = [...new Set([cfg.usuario, 'gclickbot'])];
+  const tentativas: Sonda['tentativas'] = [];
+  for (const usuario of usuarios) {
+    const fd = new FormData();
+    fd.set('inscricao', soDigitos(tarefa.clienteInscricao ?? '')); fd.set('idAtividade', CODIGO_SONDA); fd.set('competencia', comp.replace('-', ''));
+    fd.set('usuario', usuario); fd.set('status', 'REALIZAR'); if (cfg.sistema) fd.set('sistema', cfg.sistema);
+    let status = 0, corpo = '';
+    try {
+      const r = await fetch(`${GCLICK_BASE}/v2/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) });
+      status = r.status; corpo = (await r.text().catch(() => '')).slice(0, 600);
+    } catch { corpo = 'o G-Click não respondeu a tempo'; }
+    tentativas.push({ usuario, sistema: !!cfg.sistema, status, corpo });
+  }
+  // a resposta mais informativa: a que aceitou a chave, senão a primeira
+  const lidas = tentativas.map((x) => ({ x, ...interpretarSonda(x.status, x.corpo, x.usuario) }));
+  const melhor = lidas.find((l) => l.liberada === true && !/usuário/.test(l.conclusao)) ?? lidas.find((l) => l.liberada === true) ?? lidas[0];
+  const sonda: Sonda = { em: agora.toISOString(), competencia: comp, tarefa: tarefa.id, tentativas, conclusao: melhor.conclusao, liberada: melhor.liberada };
+  await tx(async (c) => {
+    await c.query(`INSERT INTO configuracoes(chave,valor,atualizado_por) VALUES ($1,$2,$3) ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, atualizado_por=EXCLUDED.atualizado_por, atualizado_em=now()`, [SONDA, JSON.stringify(sonda), actor.id]);
+    await registrar(c, { usuarioId: actor.id, acao: 'gclick.sondar_v2', entidade: 'gclick', detalhes: { competencia: comp, liberada: sonda.liberada, status: tentativas.map((x) => x.status) } });
+  });
+  return sonda;
+}
