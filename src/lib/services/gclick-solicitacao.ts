@@ -15,28 +15,32 @@ import { SOLICITACAO_PADRAO, TAMANHO_MAX_SOLICITACAO, TAREFA_PADRAO, competencia
    - quem NÃO tem e-mail: o painel manda a mensagem padrão pelo WhatsApp (Digisac).
    Cada tarefa/canal é registrado em gclick_envios: um segundo clique nunca manda de novo. */
 
-export type ConfigSolicitacao = { sistema: string; usuario: string; tarefa: string; motivoSemEmail: string; mensagem: string; mensagemPersonalizada: boolean };
+/** codigoCheck / codigoEnvio: "código de integração" das atividades na obrigação do G-Click. Com eles o painel usa a API
+ *  /v2/atividades/resposta ("Baixa Atividade", para o próprio escritório); sem eles, a /atividades/resposta (só parceiros). */
+export type ConfigSolicitacao = { sistema: string; usuario: string; tarefa: string; motivoSemEmail: string; mensagem: string; mensagemPersonalizada: boolean; codigoCheck: string; codigoEnvio: string };
 export const MOTIVO_PADRAO = 'Empresa não tem e-mail cadastrado';
 const CHAVE = 'gclick_solicitacao';
 
 export async function lerConfigSolicitacao(): Promise<ConfigSolicitacao> {
   const v = (await query(`SELECT valor FROM configuracoes WHERE chave=$1`, [CHAVE])).rows[0]?.valor as string | undefined;
   let j: Partial<ConfigSolicitacao> = {}; try { j = v ? JSON.parse(v) : {}; } catch { /* config inválida: usa o padrão */ }
-  return { sistema: j.sistema ?? '', usuario: j.usuario || 'gclickbot', tarefa: j.tarefa || TAREFA_PADRAO, motivoSemEmail: j.motivoSemEmail || MOTIVO_PADRAO, mensagem: j.mensagem || SOLICITACAO_PADRAO, mensagemPersonalizada: !!j.mensagem };
+  return { sistema: j.sistema ?? '', usuario: j.usuario || 'gclickbot', tarefa: j.tarefa || TAREFA_PADRAO, motivoSemEmail: j.motivoSemEmail || MOTIVO_PADRAO, mensagem: j.mensagem || SOLICITACAO_PADRAO, mensagemPersonalizada: !!j.mensagem, codigoCheck: j.codigoCheck ?? '', codigoEnvio: j.codigoEnvio ?? '' };
 }
 const configSchema = z.object({
   sistema: z.string().trim().max(100),
   usuario: z.string().trim().max(100).transform((v) => v || 'gclickbot'),
   tarefa: z.string().trim().min(3, 'Informe o nome da tarefa do G-Click.').max(200),
   motivoSemEmail: z.string().trim().max(200).optional().transform((v) => v || MOTIVO_PADRAO),
+  codigoCheck: z.string().trim().max(60).optional().transform((v) => v ?? ''),
+  codigoEnvio: z.string().trim().max(60).optional().transform((v) => v ?? ''),
   mensagem: z.string().transform((v) => v.replace(/\r\n/g, '\n').trim()).refine((v) => v.length <= TAMANHO_MAX_SOLICITACAO, `Mensagem muito longa (máx. ${TAMANHO_MAX_SOLICITACAO} caracteres).`),
 });
 export async function salvarConfigSolicitacao(actor: Actor, input: z.input<typeof configSchema>) {
   exigirAdmin(actor); const d = configSchema.parse(input);
-  const valor = JSON.stringify({ sistema: d.sistema, usuario: d.usuario, tarefa: d.tarefa, motivoSemEmail: d.motivoSemEmail, mensagem: d.mensagem && d.mensagem !== SOLICITACAO_PADRAO.trim() ? d.mensagem : '' });
+  const valor = JSON.stringify({ sistema: d.sistema, usuario: d.usuario, tarefa: d.tarefa, motivoSemEmail: d.motivoSemEmail, codigoCheck: d.codigoCheck, codigoEnvio: d.codigoEnvio, mensagem: d.mensagem && d.mensagem !== SOLICITACAO_PADRAO.trim() ? d.mensagem : '' });
   await tx(async (c) => {
     await c.query(`INSERT INTO configuracoes(chave,valor,atualizado_por) VALUES ($1,$2,$3) ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, atualizado_por=EXCLUDED.atualizado_por, atualizado_em=now()`, [CHAVE, valor, actor.id]);
-    await registrar(c, { usuarioId: actor.id, acao: 'gclick.solicitacao_configurar', entidade: 'configuracao', detalhes: { tarefa: d.tarefa, sistema: !!d.sistema } });
+    await registrar(c, { usuarioId: actor.id, acao: 'gclick.solicitacao_configurar', entidade: 'configuracao', detalhes: { tarefa: d.tarefa, sistema: !!d.sistema, codigos: !!(d.codigoCheck || d.codigoEnvio) } });
   });
 }
 
@@ -164,12 +168,33 @@ async function postarResposta(t: string, cfg: ConfigSolicitacao, it: ItemSolicit
 }
 const resp = (a?: Atividade) => (a?.resposta?.nome ?? '').toUpperCase();
 
+/** POST /v2/atividades/resposta ("Baixa Atividade"): acha a atividade pelo código de integração + CNPJ + competência.
+ *  REALIZAR = ✔; IMPEDIR (com obs) = X. 409 = já realizada: conta como feito. */
+async function postarV2(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string, codigo: string, status: 'REALIZAR' | 'IMPEDIR', obs?: string) {
+  if (!it.inscricao) throw new AppError('Cliente sem CNPJ/CPF no G-Click.');
+  const fd = new FormData();
+  fd.set('inscricao', it.inscricao); fd.set('idAtividade', codigo); fd.set('competencia', comp.replace('-', '')); fd.set('usuario', cfg.usuario); fd.set('status', status);
+  if (cfg.sistema) fd.set('sistema', cfg.sistema); if (obs) fd.set('obs', obs);
+  let r: Response;
+  try { r = await fetch(`${GCLICK_BASE}/v2/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) }); }
+  catch { throw new AppError('O G-Click não respondeu a tempo.'); }
+  const corpo = await r.text().catch(() => '');
+  if (r.ok || r.status === 409) return;
+  const msg = corpo.match(/"mensagem"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.slice(0, 200);
+  if (r.status >= 500 || r.status === 401 || r.status === 403) { const tr = rastreioGclick(corpo);
+    console.error('[gclick resposta v2]', r.status, it.tarefaId, tr ?? corpo.slice(0, 200));
+    throw new ApiRecusada(`O G-Click não aceitou a baixa pela API (erro ${r.status}${tr ? `, código de rastreio ${tr}` : ''})${msg && !tr ? `: ${msg}` : ''}. Por enquanto, marque no G-Click à mão.`); }
+  if (r.status === 404 && /nenhuma atividade/i.test(msg)) throw new AppError(`G-Click: nenhuma atividade com o código de integração "${codigo}" nesta tarefa. Confira o código na obrigação do G-Click.`);
+  throw new AppError(`G-Click recusou (${r.status}): ${msg || 'sem detalhe'}`);
+}
+
 /** Cliente COM e-mail: ✔ na 1ª atividade, como o botão verde; o G-Click manda o e-mail ("Enviar para o cliente", AUTO). Confere depois. */
 async function responderAtividade(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string): Promise<string | null> {
   const { check } = atividades(await lerAtividades(t, it), cfg);
   if (!check) throw new AppError('A tarefa não tem atividades no G-Click.');
   if (check.respondida) return 'já estava com ✔ no G-Click';
-  await postarResposta(t, cfg, it, comp, check.id);
+  if (cfg.codigoCheck) await postarV2(t, cfg, it, comp, cfg.codigoCheck, 'REALIZAR');
+  else await postarResposta(t, cfg, it, comp, check.id);
   const depois = atividades(await lerAtividades(t, it), cfg);
   if (!depois.check?.respondida) throw new AppError('O G-Click aceitou o pedido, mas a atividade continua sem ✔.');
   if (depois.envio && !depois.envio.respondida) return '✔ dado; o "Enviar para o cliente" ainda não aparece como enviado no G-Click';
@@ -181,14 +206,17 @@ async function responderAtividade(t: string, cfg: ConfigSolicitacao, it: ItemSol
 async function marcarSemEmail(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string): Promise<string | null> {
   let { check, envio } = atividades(await lerAtividades(t, it), cfg);
   if (!check) throw new AppError('A tarefa não tem atividades no G-Click.');
+  const v2 = !!(cfg.codigoCheck && cfg.codigoEnvio);
   if (envio && !envio.respondida) {
-    await postarResposta(t, cfg, it, comp, envio.id, { resposta: 'N', observacao: cfg.motivoSemEmail });
+    if (v2) await postarV2(t, cfg, it, comp, cfg.codigoEnvio, 'IMPEDIR', cfg.motivoSemEmail);
+    else await postarResposta(t, cfg, it, comp, envio.id, { resposta: 'N', observacao: cfg.motivoSemEmail });
     ({ check, envio } = atividades(await lerAtividades(t, it), cfg));
-    if (!envio?.respondida || resp(envio) !== 'N')
+    if (!envio?.respondida || (!v2 && resp(envio) !== 'N'))
       throw new AppError(`O G-Click não registrou o X em "Enviar para o cliente" pela API${envio?.respondida ? ` (ficou "${resp(envio) || '?'}")` : ''}. Marque o X à mão nesta tarefa.`);
-  } else if (envio && resp(envio) !== 'N') throw new AppError(`"Enviar para o cliente" está como "${resp(envio) || '?'}" no G-Click, mas este cliente não tem e-mail: troque para X à mão nesta tarefa.`);
+  } else if (envio && !v2 && resp(envio) !== 'N') throw new AppError(`"Enviar para o cliente" está como "${resp(envio) || '?'}" no G-Click, mas este cliente não tem e-mail: troque para X à mão nesta tarefa.`);
   if (check && !check.respondida) {
-    await postarResposta(t, cfg, it, comp, check.id);
+    if (v2) await postarV2(t, cfg, it, comp, cfg.codigoCheck, 'REALIZAR');
+    else await postarResposta(t, cfg, it, comp, check.id);
     if (!atividades(await lerAtividades(t, it), cfg).check?.respondida) throw new AppError('X registrado, mas o ✔ do checklist não ficou no G-Click.');
     return null;
   }

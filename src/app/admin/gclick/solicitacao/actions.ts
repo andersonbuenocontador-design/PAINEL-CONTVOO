@@ -10,7 +10,7 @@ const comp = (fd: FormData) => (/^\d{4}-\d{2}$/.test(s(fd, 'competencia')) ? s(f
 
 export async function acaoSalvarConfigSolicitacao(fd: FormData) {
   const u = await exigirUsuario('admin');
-  await executar(`${V}?competencia=${comp(fd)}#config`, 'Configuração salva.', () => salvarConfigSolicitacao(u, { sistema: s(fd, 'sistema'), usuario: s(fd, 'usuario'), tarefa: s(fd, 'tarefa'), motivoSemEmail: s(fd, 'motivoSemEmail'), mensagem: s(fd, 'mensagem') }));
+  await executar(`${V}?competencia=${comp(fd)}#config`, 'Configuração salva.', () => salvarConfigSolicitacao(u, { sistema: s(fd, 'sistema'), usuario: s(fd, 'usuario'), tarefa: s(fd, 'tarefa'), motivoSemEmail: s(fd, 'motivoSemEmail'), codigoCheck: s(fd, 'codigoCheck'), codigoEnvio: s(fd, 'codigoEnvio'), mensagem: s(fd, 'mensagem') }));
 }
 const texto = (r: Resultado, oque: string) => `${r.enviados} ${oque}${r.marcados ? `, ${r.marcados} marcada(s) no G-Click (X em "Enviar para o cliente" + ✔)` : ''}${r.pulados ? `, ${r.pulados} já estavam enviados` : ''}${r.erros ? `, ${r.erros} com erro (${r.primeiroErro})` : ''}${r.naoTentadas ? `. Parei depois de ${r.erros} recusa(s) seguidas do G-Click: ${r.naoTentadas} tarefa(s) não foram tentadas e ficam para o próximo clique` : ''}.`;
 async function lote(fd: FormData, fn: typeof enviarPorGclick, oque: string) {

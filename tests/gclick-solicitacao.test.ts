@@ -107,6 +107,32 @@ describe('G-Click: solicitação de documentos', () => {
     const r2 = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
     expect(r2).toMatchObject({ enviados: 0, marcados: 1 }); expect(enviados).toHaveLength(1); // não manda o WhatsApp de novo
   });
+  it('com os códigos de integração usa a API /v2 (Baixa Atividade): REALIZAR = ✔, IMPEDIR com obs = X; 409 conta como feito', async () => {
+    await salvarConfigSolicitacao(admin, { sistema: '', usuario: '', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: 'ENV' });
+    const v2: Record<string, string>[] = [];
+    const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/v2/atividades/resposta')) {
+        const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; v2.push(b);
+        const tarefa = TAREFAS.find((x) => x.clienteInscricao === b.inscricao)!.id; const st = (estado[tarefa] ??= {});
+        if (b.idAtividade === 'CHK') { if (st.c) return resp(409, { mensagem: 'Atividade já foi realizada anteriormente.' }); st.c = 'S'; if (COM_EMAIL.has(tarefa) && !st.e) st.e = 'S'; }
+        else if (b.idAtividade === 'ENV') st.e = b.status === 'IMPEDIR' ? 'Impedida' : 'S';
+        else return resp(404, { mensagem: 'Não foi encontrada nenhuma atividade para processar' });
+        return resp(201, { mensagem: 'Atividade processada com sucesso' });
+      }
+      return orig(url, init);
+    });
+    expect(await enviarPorGclick(admin, { competencia: '2026-11', teste: false })).toMatchObject({ enviados: 2, erros: 0 });
+    expect(v2).toEqual([{ inscricao: '11222333000181', idAtividade: 'CHK', competencia: '202611', usuario: 'gclickbot', status: 'REALIZAR' }]);
+    const w = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
+    expect(w).toMatchObject({ enviados: 1, marcados: 1 });
+    expect(v2.slice(1).map((x) => [x.idAtividade, x.status, x.obs])).toEqual([['ENV', 'IMPEDIR', 'Empresa não tem e-mail cadastrado'], ['CHK', 'REALIZAR', undefined]]);
+    expect(posts).toEqual([]); // a API de parceiros não foi usada
+    await salvarConfigSolicitacao(admin, { sistema: '', usuario: '', tarefa: NOME, mensagem: '', codigoCheck: 'ERRADO', codigoEnvio: 'ENV' });
+    await query(`DELETE FROM gclick_envios`); estado = {};
+    const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: true });
+    expect(r.primeiroErro).toMatch(/nenhuma atividade com o código de integração "ERRADO"/);
+  });
   it('e-mail: dá o ✔ com os campos certos; pula quem já tem ✔; não repete no 2º clique', async () => {
     await salvarConfigSolicitacao(admin, { sistema: 'SIS9', usuario: '', tarefa: NOME, mensagem: '' });
     expect(await enviarPorGclick(admin, { competencia: '2026-11', teste: true })).toMatchObject({ enviados: 1, erros: 0 });
