@@ -165,23 +165,26 @@ describe('G-Click: solicitação de documentos', () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
     f.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/atividades/resposta')) {
-        expect(url).toMatch(/\/v2\/atividades\/resposta$/);
-        const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; chamadas.push(b);
+        const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; chamadas.push({ api: url.includes('/v2/') ? 'v2' : 'v1', ...b });
+        if (!url.includes('/v2/')) return resp(500, '{"traceId":"t9","error":"Internal Server Error"}');
         return b.usuario === 'gclickbot' ? resp(404, { mensagem: 'Não foi encontrada nenhuma atividade para processar' }) : resp(404, { mensagem: `Usuário ${b.usuario} não foi encontrado na base de dados do cliente.` });
       }
       return orig(url, init);
     });
     const r = await sondarBaixaV2(admin, '2026-11', new Date('2026-12-01T13:00:00Z'), ' 245 ');
-    const base = { inscricao: '11222333000181', competencia: '202611', sistema: '245', idAtividade: CODIGO_SONDA, status: 'REALIZAR' };
-    expect(chamadas).toEqual([{ ...base, usuario: 'G-Click-bot' }, { ...base, usuario: 'gclickbot' }]);
+    const base = { api: 'v2', inscricao: '11222333000181', competencia: '202611', sistema: '245', idAtividade: CODIGO_SONDA, status: 'REALIZAR' };
+    expect(chamadas).toEqual([{ ...base, usuario: 'G-Click-bot' }, { ...base, usuario: 'gclickbot' },
+      { api: 'v1', inscricao: '11222333000181', competencia: '202611', sistema: '245', idAtividade: '0.0', usuario: 'G-Click-bot' }]);
     expect(r.liberada).toBe(true);
+    expect(r.tentativas.map((x) => [x.api, x.liberada])).toEqual([['v2', true], ['v2', true], ['v1', null]]);
+    expect(r.conclusao).toMatch(/API antiga \(checklist atual\).*não prova nada/);
     expect(r.conclusao).toMatch(/^O G-Click aceitou o ID do Sistema/); expect(r.conclusao).toMatch(/usuário "G-Click-bot" não existe/);
     expect(await lerSonda()).toMatchObject({ liberada: true, tarefa: '4.1', competencia: '2026-11' });
     expect(posts).toEqual([]); // nada foi marcado
     // usa o ID da configuração quando o campo do teste vem vazio
     await salvarConfigSolicitacao(admin, { sistema: '999', usuario: 'gclickbot', tarefa: NOME, mensagem: '' });
     chamadas.length = 0; await sondarBaixaV2(admin, '2026-11');
-    expect(chamadas.map((x) => [x.sistema, x.usuario])).toEqual([['999', 'gclickbot']]);
+    expect(chamadas.map((x) => [x.api, x.sistema, x.usuario])).toEqual([['v2', '999', 'gclickbot'], ['v1', '999', 'gclickbot']]);
     f.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/atividades/resposta') ? resp(400, '{"mensagem":"Sistema não encontrado"}') : orig(url, init));
     expect(await sondarBaixaV2(admin, '2026-11')).toMatchObject({ liberada: false, conclusao: expect.stringMatching(/^O G-Click recusou/) });
     await expect(sondarBaixaV2({ id: admin.id, papel: 'cliente' }, '2026-11', new Date(), '1')).rejects.toMatchObject({ code: 'proibido' });

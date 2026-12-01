@@ -395,7 +395,8 @@ export async function diagnosticoSolicitacao(actor: Actor, competencia: string) 
    o que realizar e só responde o que falta (ex.: "sistema" vazio ou não reconhecido, usuário inexistente) ou "nenhuma
    atividade para processar" — que quer dizer que a chave, o ID do Sistema e o usuário passaram. */
 export const CODIGO_SONDA = 'PAINEL-TESTE-NAO-EXISTE';
-type Tentativa = { api: 'v2'; usuario: string; sistema: string; status: number; corpo: string; leitura: string; liberada: boolean | null };
+const ID_SONDA_V1 = '0.0'; // ID de atividade que não existe (formato calendário.id)
+type Tentativa = { api: 'v2' | 'v1'; usuario: string; sistema: string; status: number; corpo: string; leitura: string; liberada: boolean | null };
 export type Sonda = { em: string; competencia: string; tarefa: string | null; tentativas: Tentativa[]; conclusao: string; liberada: boolean | null };
 const SONDA = 'gclick_sonda_v2';
 
@@ -423,7 +424,8 @@ export async function lerSonda(): Promise<Sonda | null> {
   try { const j = v ? (JSON.parse(v) as Sonda) : null; return j && Array.isArray(j.tentativas) ? j : null; } catch { return null; }
 }
 
-/** Testa a integração Baixa Atividade com um apelido que não existe, com o usuário configurado e com "gclickbot". Nada é marcado. */
+/** Testa a integração Baixa Atividade com uma atividade que não existe: a v2 (apelido) com o usuário configurado e com "gclickbot",
+ *  e a API antiga (ID interno da atividade) com o mesmo ID do Sistema — se ela aceitar, o ✔ sai no checklist atual. Nada é marcado. */
 export async function sondarBaixaV2(actor: Actor, competencia: string, agora = new Date(), sistemaTeste = ''): Promise<Sonda> {
   exigirAdmin(actor); const comp = competenciaSchema.parse(competencia);
   const cfg = await lerConfigSolicitacao();
@@ -434,23 +436,28 @@ export async function sondarBaixaV2(actor: Actor, competencia: string, agora = n
   const tarefa = tarefas.find((x) => ABERTA.has(x.status) && soDigitos(x.clienteInscricao ?? '').length >= 11) ?? tarefas.find((x) => soDigitos(x.clienteInscricao ?? '').length >= 11);
   if (!tarefa) throw new AppError(`Nenhuma tarefa "${cfg.tarefa}" com CNPJ/CPF em ${mesPorExtenso(comp)} para testar.`);
   const tentativas: Tentativa[] = [];
-  for (const usuario of [...new Set([cfg.usuario, 'gclickbot'])]) {
+  const planos: { api: 'v2' | 'v1'; usuario: string }[] = [...new Set([cfg.usuario, 'gclickbot'])].map((usuario) => ({ api: 'v2' as const, usuario }));
+  planos.push({ api: 'v1', usuario: cfg.usuario });
+  for (const pl of planos) {
     const fd = new FormData();
-    fd.set('inscricao', soDigitos(tarefa.clienteInscricao ?? '')); fd.set('idAtividade', CODIGO_SONDA); fd.set('competencia', comp.replace('-', ''));
-    fd.set('usuario', usuario); fd.set('sistema', S); fd.set('status', 'REALIZAR');
+    fd.set('inscricao', soDigitos(tarefa.clienteInscricao ?? '')); fd.set('competencia', comp.replace('-', '')); fd.set('usuario', pl.usuario); fd.set('sistema', S);
+    if (pl.api === 'v2') { fd.set('idAtividade', CODIGO_SONDA); fd.set('status', 'REALIZAR'); } else fd.set('idAtividade', ID_SONDA_V1);
     let status = 0, corpo = '';
     try {
-      const r = await fetch(`${GCLICK_BASE}/v2/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) });
+      const r = await fetch(`${GCLICK_BASE}${pl.api === 'v2' ? '/v2' : ''}/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) });
       status = r.status; corpo = (await r.text().catch(() => '')).slice(0, 600);
     } catch { corpo = 'o G-Click não respondeu a tempo'; }
-    const l = interpretarSonda(status, corpo, usuario);
-    tentativas.push({ api: 'v2', usuario, sistema: S, status, corpo, leitura: l.conclusao, liberada: l.liberada });
+    let l = interpretarSonda(status, corpo, pl.usuario);
+    // na API antiga, erro interno com uma atividade inexistente não prova nada (pode ser só a atividade de teste)
+    if (pl.api === 'v1' && status >= 500) l = { liberada: null, conclusao: `${l.conclusao} Na API antiga isso não prova nada (pode ser só a atividade de teste).` };
+    tentativas.push({ api: pl.api, usuario: pl.usuario, sistema: S, status, corpo, leitura: l.conclusao, liberada: l.liberada });
   }
   const liberada = tentativas.some((x) => x.liberada === true) ? true : tentativas.every((x) => x.liberada === false) ? false : null;
   const titulo = liberada === true ? 'O G-Click aceitou o ID do Sistema (só não achou a atividade de teste, como esperado):'
     : liberada === false ? 'O G-Click recusou:' : 'Resultado do teste:';
+  const nomeApi = (x: Tentativa) => (x.api === 'v2' ? 'API nova (apelido)' : 'API antiga (checklist atual)');
   const sonda: Sonda = { em: agora.toISOString(), competencia: comp, tarefa: tarefa.id, tentativas,
-    conclusao: [titulo, ...tentativas.map((x) => `• ID do Sistema "${x.sistema}" · usuário "${x.usuario}": ${x.leitura}`)].join('\n'), liberada };
+    conclusao: [titulo, ...tentativas.map((x) => `• ${nomeApi(x)} · ID do Sistema "${x.sistema}" · usuário "${x.usuario}": ${x.leitura}`)].join('\n'), liberada };
   await tx(async (c) => {
     await c.query(`INSERT INTO configuracoes(chave,valor,atualizado_por) VALUES ($1,$2,$3) ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, atualizado_por=EXCLUDED.atualizado_por, atualizado_em=now()`, [SONDA, JSON.stringify(sonda), actor.id]);
     await registrar(c, { usuarioId: actor.id, acao: 'gclick.sondar_baixa', entidade: 'gclick', detalhes: { competencia: comp, liberada, status: tentativas.map((x) => `${x.usuario}:${x.status}`) } });
