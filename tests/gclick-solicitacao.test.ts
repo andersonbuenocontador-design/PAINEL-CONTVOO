@@ -9,7 +9,7 @@ vi.mock('../src/lib/services/digisac', () => ({
 }));
 import { getPool, query } from '../src/lib/db';
 import { limparMemoriaGclick, salvarAcessoGclick } from '../src/lib/services/gclick';
-import { CODIGO_SONDA, SISTEMA_PROPRIO, enviarPorGclick, enviarPorWhatsapp, executarAgenda, interpretarSonda, lerAgenda, lerConfigSolicitacao, lerSonda, previaSolicitacao, proximoEnvio, salvarAgenda, salvarConfigSolicitacao, sondarBaixaV2 } from '../src/lib/services/gclick-solicitacao';
+import { CODIGO_SONDA, enviarPorGclick, enviarPorWhatsapp, executarAgenda, interpretarSonda, lerAgenda, lerConfigSolicitacao, lerSonda, previaSolicitacao, proximoEnvio, salvarAgenda, salvarConfigSolicitacao, sondarBaixaV2 } from '../src/lib/services/gclick-solicitacao';
 import type { Actor } from '../src/lib/errors';
 
 let admin: Actor; let posts: Record<string, string>[]; let estado: Record<string, { c?: string; e?: string }>; let ignorarN = false;
@@ -107,76 +107,94 @@ describe('G-Click: solicitação de documentos', () => {
     const r2 = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
     expect(r2).toMatchObject({ enviados: 0, marcados: 1 }); expect(enviados).toHaveLength(1); // não manda o WhatsApp de novo
   });
-  it('com os códigos de integração usa a API /v2 (Baixa Atividade): REALIZAR = ✔, IMPEDIR com obs = X; 409 conta como feito', async () => {
-    await salvarConfigSolicitacao(admin, { sistema: '', usuario: '', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: 'ENV' });
+  it('integração Baixa Atividade (Plug N Play): v2 com ID do Sistema e apelido; REALIZAR = ✔, IMPEDIR com obs = X; 409 conta como feito', async () => {
+    await salvarConfigSolicitacao(admin, { sistema: 'SIS7', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: 'ENV' });
     const v2: Record<string, string>[] = [];
     const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
     f.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/v2/atividades/resposta')) {
         const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; v2.push(b);
+        if (b.sistema !== 'SIS7') return resp(400, { mensagem: 'Sistema não encontrado' });
         const tarefa = TAREFAS.find((x) => x.clienteInscricao === b.inscricao)!.id; const st = (estado[tarefa] ??= {});
-        if (b.idAtividade === 'CHK') { if (st.c) return resp(409, { mensagem: 'Atividade já foi realizada anteriormente.' }); st.c = 'S'; if (COM_EMAIL.has(tarefa) && !st.e) st.e = 'S'; }
+        if (b.idAtividade === 'CHK') { if (st.c) return resp(409, { mensagem: 'Atividade já foi realizada anteriormente. A tentativa foi registrada.' }); st.c = 'S'; if (COM_EMAIL.has(tarefa) && !st.e) st.e = 'S'; }
         else if (b.idAtividade === 'ENV') st.e = b.status === 'IMPEDIR' ? 'Impedida' : 'S';
         else return resp(404, { mensagem: 'Não foi encontrada nenhuma atividade para processar' });
         return resp(201, { mensagem: 'Atividade processada com sucesso' });
       }
       return orig(url, init);
     });
-    expect(await enviarPorGclick(admin, { competencia: '2026-11', teste: false })).toMatchObject({ enviados: 2, erros: 0 });
-    expect(v2).toEqual([{ inscricao: '11222333000181', idAtividade: 'CHK', competencia: '202611', usuario: 'gclickbot', status: 'REALIZAR' }]);
+    const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: false });
+    expect(r).toMatchObject({ enviados: 2, erros: 0 });
+    const base = { idAtividade: 'CHK', competencia: '202611', usuario: 'gclickbot', status: 'REALIZAR', sistema: 'SIS7' };
+    expect([...v2].sort((a, b) => a.inscricao.localeCompare(b.inscricao))).toEqual([{ inscricao: '11222333000181', ...base }, { inscricao: '12345678000195', ...base }]);
+    const p = await previaSolicitacao(admin, '2026-11');
+    expect(Object.fromEntries(p.porEmail.map((x) => [x.empresa, x.envio?.detalhe ?? null]))).toEqual({ 'Mercado D': 'já estava realizada no G-Click', 'Padaria A': null });
+    v2.length = 0;
     const w = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
     expect(w).toMatchObject({ enviados: 1, marcados: 1 });
-    expect(v2.slice(1).map((x) => [x.idAtividade, x.status, x.obs])).toEqual([['ENV', 'IMPEDIR', 'Empresa não tem e-mail cadastrado'], ['CHK', 'REALIZAR', undefined]]);
-    expect(posts).toEqual([]); // a API de parceiros não foi usada
-    await salvarConfigSolicitacao(admin, { sistema: '', usuario: '', tarefa: NOME, mensagem: '', codigoCheck: 'ERRADO', codigoEnvio: 'ENV' });
+    expect(v2.map((x) => [x.idAtividade, x.status, x.obs])).toEqual([['ENV', 'IMPEDIR', 'Empresa não tem e-mail cadastrado'], ['CHK', 'REALIZAR', undefined]]);
+    expect(posts).toEqual([]); // a API antiga (de parceiros) não foi usada
+    // apelido errado: erro claro
+    await salvarConfigSolicitacao(admin, { sistema: 'SIS7', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'ERRADO', codigoEnvio: 'ENV' });
     await query(`DELETE FROM gclick_envios`); estado = {};
-    const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: true });
-    expect(r.primeiroErro).toMatch(/nenhuma atividade com o código de integração "ERRADO"/);
+    expect((await enviarPorGclick(admin, { competencia: '2026-11', teste: true })).primeiroErro).toMatch(/nenhuma atividade com o apelido "ERRADO"/);
+    // ID do Sistema errado: o G-Click recusa e o lote para
+    await salvarConfigSolicitacao(admin, { sistema: 'OUTRO', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: '' });
+    await query(`DELETE FROM gclick_envios`);
+    expect((await enviarPorGclick(admin, { competencia: '2026-11', teste: false })).primeiroErro).toMatch(/recusou o "ID do Sistema" "OUTRO"/);
   });
-  it('teste das APIs de baixa: atividade inexistente, v2 com "sistema" próprio, gclickbot, client_id e v1; nada é marcado', async () => {
+  it('integração: sem ID do Sistema avisa antes de chamar o G-Click; cliente sem e-mail sem apelido do X fica para marcar à mão', async () => {
+    await salvarConfigSolicitacao(admin, { sistema: '', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: '' });
+    const chamadas: string[] = [];
+    const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init?: RequestInit) => { if (url.includes('atividades/resposta')) { chamadas.push(url); return resp(201, {}); } return orig(url, init); });
+    const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: false });
+    expect(r.erros).toBe(2); expect(r.primeiroErro).toMatch(/Falta o "ID do Sistema"/); expect(chamadas).toEqual([]);
+    await salvarConfigSolicitacao(admin, { sistema: 'SIS7', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: '' });
+    const w = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
+    expect(w).toMatchObject({ enviados: 1, marcados: 0, erros: 2 });
+    const reg = (await query(`SELECT status, detalhe FROM gclick_envios WHERE tarefa_id='4.2' AND canal='gclick'`)).rows[0];
+    expect(reg).toMatchObject({ status: 'erro', detalhe: expect.stringMatching(/^Cliente sem e-mail: a integração não marca o X/) });
+    expect(chamadas).toEqual([]); // não deu o ✔ (daria erro no e-mail do G-Click)
+    expect(enviados).toHaveLength(1); // o WhatsApp saiu
+  });
+  it('teste da integração: apelido inexistente com o ID do Sistema, usuário configurado e gclickbot; nada é marcado', async () => {
     await salvarConfigSolicitacao(admin, { sistema: '', usuario: 'G-Click-bot', tarefa: NOME, mensagem: '' });
-    const chamadas: { api: string; b: Record<string, string> }[] = [];
+    await expect(sondarBaixaV2(admin, '2026-11')).rejects.toThrow(/Informe o "ID do Sistema"/);
+    const chamadas: Record<string, string>[] = [];
     const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
     f.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/atividades/resposta')) {
-        const api = url.includes('/v2/') ? 'v2' : 'v1'; const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; chamadas.push({ api, b });
-        if (api === 'v1') return resp(200, '{"status":"erro","msg":"Atividade não encontrada"}');
-        if (b.sistema === 'cid') return resp(400, { mensagem: 'Sistema não encontrado' });
+        expect(url).toMatch(/\/v2\/atividades\/resposta$/);
+        const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; chamadas.push(b);
         return b.usuario === 'gclickbot' ? resp(404, { mensagem: 'Não foi encontrada nenhuma atividade para processar' }) : resp(404, { mensagem: `Usuário ${b.usuario} não foi encontrado na base de dados do cliente.` });
       }
       return orig(url, init);
     });
-    const r = await sondarBaixaV2(admin, '2026-11', new Date('2026-12-01T13:00:00Z'));
-    const base = { inscricao: '11222333000181', competencia: '202611' };
-    expect(chamadas).toEqual([
-      { api: 'v2', b: { ...base, usuario: 'G-Click-bot', sistema: SISTEMA_PROPRIO, idAtividade: CODIGO_SONDA, status: 'REALIZAR' } },
-      { api: 'v2', b: { ...base, usuario: 'gclickbot', sistema: SISTEMA_PROPRIO, idAtividade: CODIGO_SONDA, status: 'REALIZAR' } },
-      { api: 'v2', b: { ...base, usuario: 'G-Click-bot', sistema: 'cid', idAtividade: CODIGO_SONDA, status: 'REALIZAR' } },
-      { api: 'v1', b: { ...base, usuario: 'G-Click-bot', sistema: SISTEMA_PROPRIO, idAtividade: '0.0' } },
-    ]);
+    const r = await sondarBaixaV2(admin, '2026-11', new Date('2026-12-01T13:00:00Z'), ' 245 ');
+    const base = { inscricao: '11222333000181', competencia: '202611', sistema: '245', idAtividade: CODIGO_SONDA, status: 'REALIZAR' };
+    expect(chamadas).toEqual([{ ...base, usuario: 'G-Click-bot' }, { ...base, usuario: 'gclickbot' }]);
     expect(r.liberada).toBe(true);
-    expect(r.tentativas.map((x) => [x.api, x.sistema, x.usuario, x.liberada])).toEqual([
-      ['v2', SISTEMA_PROPRIO, 'G-Click-bot', true], ['v2', SISTEMA_PROPRIO, 'gclickbot', true], ['v2', 'client_id do escritório', 'G-Click-bot', false], ['v1', SISTEMA_PROPRIO, 'G-Click-bot', true]]);
-    expect(r.conclusao).toMatch(/^Achamos uma combinação/); expect(r.conclusao).toMatch(/usuário "G-Click-bot" não existe/);
-    expect(JSON.stringify(await lerSonda())).not.toContain('"cid"'); // o client_id não fica guardado
+    expect(r.conclusao).toMatch(/^O G-Click aceitou o ID do Sistema/); expect(r.conclusao).toMatch(/usuário "G-Click-bot" não existe/);
+    expect(await lerSonda()).toMatchObject({ liberada: true, tarefa: '4.1', competencia: '2026-11' });
     expect(posts).toEqual([]); // nada foi marcado
-    chamadas.length = 0;
-    await sondarBaixaV2(admin, '2026-11', new Date(), '  XPTO  ');
-    expect(chamadas[0].b.sistema).toBe('XPTO');
-    f.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/atividades/resposta') ? resp(400, '[{"mensagemDesenvolvedor":"Field error in object \'responderAtividadeRequest\' on field \'sistema\': rejected value [null]; codes [NotBlank.sistema]","mensagemUsuario":"must not be blank"}]') : orig(url, init));
-    expect(await sondarBaixaV2(admin, '2026-11')).toMatchObject({ liberada: false, conclusao: expect.stringMatching(/^O G-Click recusou todas/) });
-    await expect(sondarBaixaV2({ id: admin.id, papel: 'cliente' }, '2026-11')).rejects.toMatchObject({ code: 'proibido' });
+    // usa o ID da configuração quando o campo do teste vem vazio
+    await salvarConfigSolicitacao(admin, { sistema: '999', usuario: 'gclickbot', tarefa: NOME, mensagem: '' });
+    chamadas.length = 0; await sondarBaixaV2(admin, '2026-11');
+    expect(chamadas.map((x) => [x.sistema, x.usuario])).toEqual([['999', 'gclickbot']]);
+    f.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/atividades/resposta') ? resp(400, '{"mensagem":"Sistema não encontrado"}') : orig(url, init));
+    expect(await sondarBaixaV2(admin, '2026-11')).toMatchObject({ liberada: false, conclusao: expect.stringMatching(/^O G-Click recusou/) });
+    await expect(sondarBaixaV2({ id: admin.id, papel: 'cliente' }, '2026-11', new Date(), '1')).rejects.toMatchObject({ code: 'proibido' });
   });
-  it('teste das APIs de baixa: interpretação das respostas', () => {
+  it('teste da integração: interpretação das respostas', () => {
     const notBlank = '[{"mensagemDesenvolvedor":"Field error in object \'responderAtividadeRequest\' on field \'sistema\': rejected value [null]; codes [NotBlank.responderAtividadeRequest.sistema,NotBlank.sistema]; default message [must not be blank]","mensagemUsuario":"must not be blank"}]';
-    expect(interpretarSonda(400, notBlank, 'x')).toEqual({ liberada: false, conclusao: 'exige o código de "sistema" (veio vazio).' });
+    expect(interpretarSonda(400, notBlank, 'x')).toEqual({ liberada: false, conclusao: 'exige o "ID do Sistema" (veio vazio).' });
     expect(interpretarSonda(403, '{"mensagem":"Sistema não autorizado"}', 'x').liberada).toBe(false);
     expect(interpretarSonda(400, '{"mensagem":"Sistema inválido"}', 'x').liberada).toBe(false);
     expect(interpretarSonda(401, '', 'x').liberada).toBe(false);
     expect(interpretarSonda(500, '{"traceId":"ab1"}', 'x')).toEqual({ liberada: false, conclusao: 'erro interno 500 (código de rastreio ab1).' });
     expect(interpretarSonda(404, '{"mensagem":"Não foi encontrado nenhum cliente com o CNPJ informado"}', 'x').liberada).toBe(true);
     expect(interpretarSonda(404, '{"mensagem":"Não foi encontrada nenhuma atividade para processar"}', 'x').liberada).toBe(true);
-    expect(interpretarSonda(200, '{"status":"erro","msg":"Atividade não encontrada"}', 'x').liberada).toBe(true);
     expect(interpretarSonda(418, 'bule', 'x').liberada).toBeNull();
   });
   it('e-mail: dá o ✔ com os campos certos; pula quem já tem ✔; não repete no 2º clique', async () => {

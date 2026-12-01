@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { exigirUsuario } from '@/lib/session';
 import { statusGclick } from '@/lib/services/gclick';
-import { CODIGO_SONDA, SISTEMA_PROPRIO, diagnosticoSolicitacao, lerSonda, lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, type ItemSolicitacao, type PreviaSolicitacao } from '@/lib/services/gclick-solicitacao';
+import { CODIGO_SONDA, diagnosticoSolicitacao, lerSonda, lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, type ItemSolicitacao, type PreviaSolicitacao } from '@/lib/services/gclick-solicitacao';
 import { digisacPronto } from '@/lib/services/digisac';
 import { mesPorExtenso } from '@/lib/services/integracao';
 import { mensagemDeErro } from '@/lib/actions-util';
@@ -110,10 +110,10 @@ export default async function Solicitacao({ searchParams }: { searchParams: Prom
         try { const d = await diagnosticoSolicitacao(u, comp); return <><p><strong>{d.total}</strong> tarefa(s) encontradas.</p><pre className="diag-json" style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 520, overflow: 'auto' }}>{JSON.stringify({ tarefa: d.tarefa, atividades: d.atividades }, null, 2)}</pre></>; }
         catch (e) { return <p className="sol-erro">{mensagemDeErro(e)}</p>; }
       })() : <Link className="btn" href={`?competencia=${comp}&diag=1#diag`}>Ver atividades no G-Click</Link>}
-      <h3 style={{ marginTop: 24 }}>As APIs de baixa aceitam a chave do escritório?</h3>
-      <p className="soon">Manda ao G-Click uma atividade que <strong>não existe</strong> (&quot;{CODIGO_SONDA}&quot;), na 1ª tarefa de {mesPorExtenso(comp)}: o G-Click não tem o que marcar e só responde o que falta. Testa a API nova (v2) e a antiga, com o código de &quot;sistema&quot; abaixo, com o usuário configurado e com &quot;gclickbot&quot;. Nada é marcado e nenhum e-mail sai.</p>
+      <h3 style={{ marginTop: 24 }}>Testar a integração &quot;Baixa Atividade&quot;</h3>
+      <p className="soon">Depois de criar a integração no G-Click (Configurações → Integrações &amp; API → <strong>+ Criar Integração</strong> → <strong>Baixa Atividade</strong>), copie o <strong>ID do Sistema</strong> (botão ⚙️ Configurar) e teste aqui. O painel manda uma atividade que <strong>não existe</strong> (&quot;{CODIGO_SONDA}&quot;) na 1ª tarefa de {mesPorExtenso(comp)}: o G-Click não tem o que marcar e só responde se aceita o ID do Sistema e o usuário. Nada é marcado e nenhum e-mail sai.</p>
       <form action={acaoSondarV2} className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}><input type="hidden" name="competencia" value={comp} />
-        <div><label htmlFor="sistemaTeste">Código de &quot;sistema&quot; para testar</label><input id="sistemaTeste" name="sistemaTeste" maxLength={100} placeholder={cfg.sistema || SISTEMA_PROPRIO} autoComplete="off" /></div>
+        <div><label htmlFor="sistemaTeste">ID do Sistema para testar</label><input id="sistemaTeste" name="sistemaTeste" maxLength={100} defaultValue={cfg.sistema} placeholder="ex.: 245" autoComplete="off" /></div>
         <button>Testar a API de baixa (não marca nada)</button></form>
       {sonda && <div style={{ marginTop: 12 }}>
         <p style={{ whiteSpace: 'pre-line' }} className={sonda.liberada === false ? 'sol-erro' : sonda.liberada ? 'sol-ok' : ''}><strong>Resultado ({new Date(sonda.em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}):</strong> {sonda.conclusao}</p>

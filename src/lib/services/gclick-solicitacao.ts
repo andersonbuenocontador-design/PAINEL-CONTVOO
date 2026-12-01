@@ -168,33 +168,49 @@ async function postarResposta(t: string, cfg: ConfigSolicitacao, it: ItemSolicit
 }
 const resp = (a?: Atividade) => (a?.resposta?.nome ?? '').toUpperCase();
 
-/** POST /v2/atividades/resposta ("Baixa Atividade"): acha a atividade pelo código de integração + CNPJ + competência.
- *  REALIZAR = ✔; IMPEDIR (com obs) = X. 409 = já realizada: conta como feito. */
-async function postarV2(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string, codigo: string, status: 'REALIZAR' | 'IMPEDIR', obs?: string) {
+/** Integração "Baixa Atividade" (Plug N Play do G-Click: Configurações → Integrações & API → + Criar Integração → Baixa Atividade):
+ *  o escritório cadastra o painel como sistema parceiro, o G-Click mostra o "ID do Sistema" (vai no campo `sistema`) e as
+ *  atividades da integração ganham um apelido (vai no `idAtividade`). Com os dois configurados, o painel usa a v2. */
+export const usaIntegracao = (cfg: ConfigSolicitacao) => !!cfg.codigoCheck;
+const textoErroGclick = (corpo: string) => corpo.match(/"mensagem"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.match(/"mensagemUsuario"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.slice(0, 200);
+
+/** POST /v2/atividades/resposta: acha a atividade pelo apelido (código de integração) + CNPJ + competência.
+ *  REALIZAR = ✔; IMPEDIR (com obs) = X. 409 = já realizada: conta como feito ('ja'). */
+async function postarV2(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string, codigo: string, status: 'REALIZAR' | 'IMPEDIR', obs?: string): Promise<'ok' | 'ja'> {
   if (!it.inscricao) throw new AppError('Cliente sem CNPJ/CPF no G-Click.');
+  if (!cfg.sistema) throw new ApiRecusada('Falta o "ID do Sistema" da integração Baixa Atividade (G-Click → Configurações → Integrações & API). Cole-o em "ID do Sistema" na configuração.');
   const fd = new FormData();
   fd.set('inscricao', it.inscricao); fd.set('idAtividade', codigo); fd.set('competencia', comp.replace('-', '')); fd.set('usuario', cfg.usuario); fd.set('status', status);
-  if (cfg.sistema) fd.set('sistema', cfg.sistema); if (obs) fd.set('obs', obs);
+  fd.set('sistema', cfg.sistema); if (obs) fd.set('obs', obs);
   let r: Response;
   try { r = await fetch(`${GCLICK_BASE}/v2/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) }); }
   catch { throw new AppError('O G-Click não respondeu a tempo.'); }
   const corpo = await r.text().catch(() => '');
-  if (r.ok || r.status === 409) return;
-  const msg = corpo.match(/"mensagem"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.slice(0, 200);
+  if (r.status === 409) return 'ja';
+  if (r.ok) return 'ok';
+  const msg = textoErroGclick(corpo);
   if (r.status >= 500 || r.status === 401 || r.status === 403) { const tr = rastreioGclick(corpo);
     console.error('[gclick resposta v2]', r.status, it.tarefaId, tr ?? corpo.slice(0, 200));
     throw new ApiRecusada(`O G-Click não aceitou a baixa pela API (erro ${r.status}${tr ? `, código de rastreio ${tr}` : ''})${msg && !tr ? `: ${msg}` : ''}. Por enquanto, marque no G-Click à mão.`); }
-  if (r.status === 404 && /nenhuma atividade/i.test(msg)) throw new AppError(`G-Click: nenhuma atividade com o código de integração "${codigo}" nesta tarefa. Confira o código na obrigação do G-Click.`);
+  if (/sistema/i.test(corpo) && (r.status === 400 || r.status === 404)) throw new ApiRecusada(`O G-Click recusou o "ID do Sistema" "${cfg.sistema}" (${r.status}: ${msg}). Confira o ID em G-Click → Configurações → Integrações & API → Baixa Atividade → ⚙️ Configurar.`);
+  if (r.status === 404 && /usu[aá]rio/i.test(msg)) throw new ApiRecusada(`O G-Click não achou o usuário "${cfg.usuario}" (${msg}). Use "gclickbot" no campo de usuário da configuração.`);
+  if (r.status === 404 && /nenhuma atividade/i.test(msg)) throw new AppError(`G-Click: nenhuma atividade com o apelido "${codigo}" nesta tarefa. Confira o apelido na integração Baixa Atividade e se a atividade da integração está na obrigação (e nas tarefas abertas).`);
   throw new AppError(`G-Click recusou (${r.status}): ${msg || 'sem detalhe'}`);
 }
 
 /** Cliente COM e-mail: ✔ na 1ª atividade, como o botão verde; o G-Click manda o e-mail ("Enviar para o cliente", AUTO). Confere depois. */
 async function responderAtividade(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string): Promise<string | null> {
+  if (usaIntegracao(cfg)) {
+    // pela integração: o G-Click acha a atividade pelo apelido; 409 = já estava realizada
+    if ((await postarV2(t, cfg, it, comp, cfg.codigoCheck, 'REALIZAR')) === 'ja') return 'já estava realizada no G-Click';
+    const { envio } = atividades(await lerAtividades(t, it), cfg);
+    if (envio && !envio.respondida) return '✔ dado pela integração; o "Enviar para o cliente" ainda não aparece como enviado no G-Click';
+    return null;
+  }
   const { check } = atividades(await lerAtividades(t, it), cfg);
   if (!check) throw new AppError('A tarefa não tem atividades no G-Click.');
   if (check.respondida) return 'já estava com ✔ no G-Click';
-  if (cfg.codigoCheck) await postarV2(t, cfg, it, comp, cfg.codigoCheck, 'REALIZAR');
-  else await postarResposta(t, cfg, it, comp, check.id);
+  await postarResposta(t, cfg, it, comp, check.id);
   const depois = atividades(await lerAtividades(t, it), cfg);
   if (!depois.check?.respondida) throw new AppError('O G-Click aceitou o pedido, mas a atividade continua sem ✔.');
   if (depois.envio && !depois.envio.respondida) return '✔ dado; o "Enviar para o cliente" ainda não aparece como enviado no G-Click';
@@ -204,19 +220,25 @@ async function responderAtividade(t: string, cfg: ConfigSolicitacao, it: ItemSol
 /** Cliente SEM e-mail (o ✔ daria erro no G-Click): X na atividade "Enviar para o cliente" com o motivo e depois ✔ no checklist,
  *  como o escritório faz à mão. Confere que ficou X (N) — se o G-Click não aceitar o X pela API, para e avisa. */
 async function marcarSemEmail(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, comp: string): Promise<string | null> {
+  if (usaIntegracao(cfg)) {
+    // a integração só realiza as atividades dela: o X no e-mail precisa de um apelido próprio, ou a tarefa não pode ter o e-mail
+    const { envio } = atividades(await lerAtividades(t, it), cfg);
+    if (envio && !envio.respondida) {
+      if (!cfg.codigoEnvio) throw new AppError('Cliente sem e-mail: a integração não marca o X em "Enviar para o cliente". No G-Click, tire essa atividade dos clientes sem e-mail (atividades personalizadas por cliente) ou marque o X à mão.');
+      await postarV2(t, cfg, it, comp, cfg.codigoEnvio, 'IMPEDIR', cfg.motivoSemEmail);
+    }
+    return (await postarV2(t, cfg, it, comp, cfg.codigoCheck, 'REALIZAR')) === 'ja' ? 'já estava realizada no G-Click' : null;
+  }
   let { check, envio } = atividades(await lerAtividades(t, it), cfg);
   if (!check) throw new AppError('A tarefa não tem atividades no G-Click.');
-  const v2 = !!(cfg.codigoCheck && cfg.codigoEnvio);
   if (envio && !envio.respondida) {
-    if (v2) await postarV2(t, cfg, it, comp, cfg.codigoEnvio, 'IMPEDIR', cfg.motivoSemEmail);
-    else await postarResposta(t, cfg, it, comp, envio.id, { resposta: 'N', observacao: cfg.motivoSemEmail });
+    await postarResposta(t, cfg, it, comp, envio.id, { resposta: 'N', observacao: cfg.motivoSemEmail });
     ({ check, envio } = atividades(await lerAtividades(t, it), cfg));
-    if (!envio?.respondida || (!v2 && resp(envio) !== 'N'))
+    if (!envio?.respondida || resp(envio) !== 'N')
       throw new AppError(`O G-Click não registrou o X em "Enviar para o cliente" pela API${envio?.respondida ? ` (ficou "${resp(envio) || '?'}")` : ''}. Marque o X à mão nesta tarefa.`);
-  } else if (envio && !v2 && resp(envio) !== 'N') throw new AppError(`"Enviar para o cliente" está como "${resp(envio) || '?'}" no G-Click, mas este cliente não tem e-mail: troque para X à mão nesta tarefa.`);
+  } else if (envio && resp(envio) !== 'N') throw new AppError(`"Enviar para o cliente" está como "${resp(envio) || '?'}" no G-Click, mas este cliente não tem e-mail: troque para X à mão nesta tarefa.`);
   if (check && !check.respondida) {
-    if (v2) await postarV2(t, cfg, it, comp, cfg.codigoCheck, 'REALIZAR');
-    else await postarResposta(t, cfg, it, comp, check.id);
+    await postarResposta(t, cfg, it, comp, check.id);
     if (!atividades(await lerAtividades(t, it), cfg).check?.respondida) throw new AppError('X registrado, mas o ✔ do checklist não ficou no G-Click.');
     return null;
   }
@@ -368,30 +390,28 @@ export async function diagnosticoSolicitacao(actor: Actor, competencia: string) 
   return { competencia: comp, total: tarefas.length, tarefa, atividades };
 }
 
-/* ---------- Teste das APIs de baixa (não marca nada) ----------
-   Manda às APIs de baixa um código/ID de atividade que NÃO existe: o G-Click não tem o que realizar e só responde o que
-   falta (ex.: "sistema" obrigatório, "sistema" não autorizado) ou "nenhuma atividade" — que quer dizer que o resto passou. */
+/* ---------- Teste da integração Baixa Atividade (não marca nada) ----------
+   Manda à /v2/atividades/resposta um apelido de atividade que NÃO existe, com o "ID do Sistema" informado: o G-Click não tem
+   o que realizar e só responde o que falta (ex.: "sistema" vazio ou não reconhecido, usuário inexistente) ou "nenhuma
+   atividade para processar" — que quer dizer que a chave, o ID do Sistema e o usuário passaram. */
 export const CODIGO_SONDA = 'PAINEL-TESTE-NAO-EXISTE';
-const ID_SONDA_V1 = '0.0';
-export const SISTEMA_PROPRIO = 'PAINEL-CONTVOO';
-type Tentativa = { api: 'v2' | 'v1'; usuario: string; sistema: string; status: number; corpo: string; leitura: string; liberada: boolean | null };
+type Tentativa = { api: 'v2'; usuario: string; sistema: string; status: number; corpo: string; leitura: string; liberada: boolean | null };
 export type Sonda = { em: string; competencia: string; tarefa: string | null; tentativas: Tentativa[]; conclusao: string; liberada: boolean | null };
 const SONDA = 'gclick_sonda_v2';
 
-const mensagemDe = (corpo: string) => corpo.match(/"mensagemUsuario"\s*:\s*"([^"]*)"/)?.[1] && corpo.match(/"mensagemDesenvolvedor"\s*:\s*"([^"]*)"/)?.[1]
-  ? `${corpo.match(/"mensagemDesenvolvedor"\s*:\s*"([^"]*)"/)![1].slice(0, 160)}`
-  : corpo.match(/"mensagem"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.match(/"msg"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.slice(0, 200);
+const mensagemDe = (corpo: string) => corpo.match(/"mensagemDesenvolvedor"\s*:\s*"([^"]*)"/)?.[1]?.slice(0, 160)
+  ?? corpo.match(/"mensagem"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.match(/"msg"\s*:\s*"([^"]*)"/)?.[1] ?? corpo.slice(0, 200);
 
 /** Lê o que a resposta do G-Click quer dizer. `liberada`: true = passou da chave e do "sistema" (só não achou a atividade de mentira);
- *  false = recusou (chave, "sistema" vazio ou não autorizado); null = não deu para saber. */
+ *  false = recusou (chave, "sistema" vazio ou não reconhecido); null = não deu para saber. */
 export function interpretarSonda(status: number, corpo: string, usuario: string): { conclusao: string; liberada: boolean | null } {
   const msg = mensagemDe(corpo);
   const erro200 = status >= 200 && status < 300 && /"status"\s*:\s*"erro"/i.test(corpo);
-  if (/sistema/i.test(msg) && /(blank|obrigat|vazio|null)/i.test(msg)) return { liberada: false, conclusao: `exige o código de "sistema" (veio vazio).` };
-  if (/sistema/i.test(msg) && /(n[aã]o\s+(foi\s+)?(encontrad|autoriz|cadastr|permit|habilit)|inv[aá]lid|desconhecid|inativ)/i.test(msg)) return { liberada: false, conclusao: `RECUSOU o código de "sistema" ("${msg}"): precisa de um código fornecido pelo G-Click.` };
-  if (/usu[aá]rio/i.test(msg) && /n[aã]o\s+(foi\s+)?encontrad/i.test(msg)) return { liberada: true, conclusao: `passou da chave e do "sistema", mas o usuário "${usuario}" não existe no G-Click ("${msg}").` };
-  if ((status === 404 || erro200 || status === 400) && /(nenhuma\s+atividade|atividade[^"]{0,40}n[aã]o\s+(foi\s+)?(encontrad|exist))/i.test(msg)) return { liberada: true, conclusao: `ACEITOU a chave e o "sistema" — só não achou a atividade de teste (como esperado): "${msg}".` };
-  if (status === 404 && /cliente/i.test(msg)) return { liberada: true, conclusao: `passou da chave e do "sistema", mas não achou o cliente pelo CNPJ ("${msg}").` };
+  if (/sistema/i.test(msg) && /(blank|obrigat|vazio|null)/i.test(msg)) return { liberada: false, conclusao: `exige o "ID do Sistema" (veio vazio).` };
+  if (/sistema/i.test(msg) && /(n[aã]o\s+(foi\s+)?(encontrad|autoriz|cadastr|permit|habilit)|inv[aá]lid|desconhecid|inativ)/i.test(msg)) return { liberada: false, conclusao: `NÃO reconheceu o "ID do Sistema" ("${msg}"). Confira o ID na integração Baixa Atividade.` };
+  if (/usu[aá]rio/i.test(msg) && /n[aã]o\s+(foi\s+)?encontrad/i.test(msg)) return { liberada: true, conclusao: `passou da chave e do ID do Sistema, mas o usuário "${usuario}" não existe no G-Click ("${msg}").` };
+  if ((status === 404 || erro200 || status === 400) && /(nenhuma\s+atividade|atividade[^"]{0,40}n[aã]o\s+(foi\s+)?(encontrad|exist))/i.test(msg)) return { liberada: true, conclusao: `ACEITOU a chave e o ID do Sistema — só não achou a atividade de teste (como esperado): "${msg}".` };
+  if (status === 404 && /cliente/i.test(msg)) return { liberada: true, conclusao: `passou da chave e do ID do Sistema, mas não achou o cliente pelo CNPJ ("${msg}").` };
   if (status === 401 || status === 403) return { liberada: false, conclusao: `RECUSOU a chave do escritório (erro ${status}${msg ? `: ${msg}` : ''}).` };
   if (status >= 500) { const tr = rastreioGclick(corpo); return { liberada: false, conclusao: `erro interno ${status}${tr ? ` (código de rastreio ${tr})` : ''}.` }; }
   if (status >= 200 && status < 300 && !erro200) return { liberada: true, conclusao: `respondeu ${status} (${msg}) — inesperado com uma atividade inexistente: confira no G-Click.` };
@@ -403,44 +423,37 @@ export async function lerSonda(): Promise<Sonda | null> {
   try { const j = v ? (JSON.parse(v) as Sonda) : null; return j && Array.isArray(j.tentativas) ? j : null; } catch { return null; }
 }
 
-/** Testa as APIs de baixa com uma atividade que não existe: a v2 com o "sistema" informado (ou o padrão "PAINEL-CONTVOO"),
- *  com o usuário configurado e com "gclickbot"; a v2 com o client_id do escritório como "sistema"; e a antiga (v1). Nada é marcado. */
+/** Testa a integração Baixa Atividade com um apelido que não existe, com o usuário configurado e com "gclickbot". Nada é marcado. */
 export async function sondarBaixaV2(actor: Actor, competencia: string, agora = new Date(), sistemaTeste = ''): Promise<Sonda> {
   exigirAdmin(actor); const comp = competenciaSchema.parse(competencia);
-  const sis = z.string().trim().max(100).parse(sistemaTeste);
-  const cfg = await lerConfigSolicitacao(); const cred = await credOuErro(); const t = await token(cred);
+  const cfg = await lerConfigSolicitacao();
+  const S = z.string().trim().max(100).parse(sistemaTeste) || cfg.sistema;
+  if (!S) throw new AppError('Informe o "ID do Sistema" da integração Baixa Atividade (G-Click → Configurações → Integrações & API → ⚙️ Configurar) para testar.');
+  const t = await token(await credOuErro());
   const tarefas = await tarefasDaCompetencia(t, cfg.tarefa, comp);
   const tarefa = tarefas.find((x) => ABERTA.has(x.status) && soDigitos(x.clienteInscricao ?? '').length >= 11) ?? tarefas.find((x) => soDigitos(x.clienteInscricao ?? '').length >= 11);
   if (!tarefa) throw new AppError(`Nenhuma tarefa "${cfg.tarefa}" com CNPJ/CPF em ${mesPorExtenso(comp)} para testar.`);
-  const S = sis || cfg.sistema || SISTEMA_PROPRIO; const rotuloS = S;
-  const planos: { api: 'v2' | 'v1'; usuario: string; sistema: string; rotulo: string }[] = [
-    { api: 'v2', usuario: cfg.usuario, sistema: S, rotulo: rotuloS },
-    ...(cfg.usuario !== 'gclickbot' ? [{ api: 'v2' as const, usuario: 'gclickbot', sistema: S, rotulo: rotuloS }] : []),
-    { api: 'v2', usuario: cfg.usuario, sistema: cred.id, rotulo: 'client_id do escritório' },
-    { api: 'v1', usuario: cfg.usuario, sistema: S, rotulo: rotuloS },
-  ];
   const tentativas: Tentativa[] = [];
-  for (const pl of planos) {
+  for (const usuario of [...new Set([cfg.usuario, 'gclickbot'])]) {
     const fd = new FormData();
-    fd.set('inscricao', soDigitos(tarefa.clienteInscricao ?? '')); fd.set('competencia', comp.replace('-', '')); fd.set('usuario', pl.usuario); fd.set('sistema', pl.sistema);
-    if (pl.api === 'v2') { fd.set('idAtividade', CODIGO_SONDA); fd.set('status', 'REALIZAR'); } else fd.set('idAtividade', ID_SONDA_V1);
+    fd.set('inscricao', soDigitos(tarefa.clienteInscricao ?? '')); fd.set('idAtividade', CODIGO_SONDA); fd.set('competencia', comp.replace('-', ''));
+    fd.set('usuario', usuario); fd.set('sistema', S); fd.set('status', 'REALIZAR');
     let status = 0, corpo = '';
     try {
-      const r = await fetch(`${GCLICK_BASE}${pl.api === 'v2' ? '/v2' : ''}/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) });
+      const r = await fetch(`${GCLICK_BASE}/v2/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) });
       status = r.status; corpo = (await r.text().catch(() => '')).slice(0, 600);
     } catch { corpo = 'o G-Click não respondeu a tempo'; }
-    if (cred.id) corpo = corpo.split(cred.id).join('[client_id]'); // não guarda o client_id
-    const l = interpretarSonda(status, corpo, pl.usuario);
-    tentativas.push({ api: pl.api, usuario: pl.usuario, sistema: pl.rotulo, status, corpo, leitura: l.conclusao, liberada: l.liberada });
+    const l = interpretarSonda(status, corpo, usuario);
+    tentativas.push({ api: 'v2', usuario, sistema: S, status, corpo, leitura: l.conclusao, liberada: l.liberada });
   }
   const liberada = tentativas.some((x) => x.liberada === true) ? true : tentativas.every((x) => x.liberada === false) ? false : null;
-  const linha = (x: Tentativa) => `• API ${x.api} · sistema "${x.sistema}" · usuário "${x.usuario}": ${x.leitura}`;
-  const titulo = liberada === true ? 'Achamos uma combinação que o G-Click aceita (só não achou a atividade de teste, como esperado):'
-    : liberada === false ? 'O G-Click recusou todas as combinações:' : 'Resultado do teste:';
-  const sonda: Sonda = { em: agora.toISOString(), competencia: comp, tarefa: tarefa.id, tentativas, conclusao: [titulo, ...tentativas.map(linha)].join('\n'), liberada };
+  const titulo = liberada === true ? 'O G-Click aceitou o ID do Sistema (só não achou a atividade de teste, como esperado):'
+    : liberada === false ? 'O G-Click recusou:' : 'Resultado do teste:';
+  const sonda: Sonda = { em: agora.toISOString(), competencia: comp, tarefa: tarefa.id, tentativas,
+    conclusao: [titulo, ...tentativas.map((x) => `• ID do Sistema "${x.sistema}" · usuário "${x.usuario}": ${x.leitura}`)].join('\n'), liberada };
   await tx(async (c) => {
     await c.query(`INSERT INTO configuracoes(chave,valor,atualizado_por) VALUES ($1,$2,$3) ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor, atualizado_por=EXCLUDED.atualizado_por, atualizado_em=now()`, [SONDA, JSON.stringify(sonda), actor.id]);
-    await registrar(c, { usuarioId: actor.id, acao: 'gclick.sondar_baixa', entidade: 'gclick', detalhes: { competencia: comp, liberada, tentativas: tentativas.map((x) => `${x.api}:${x.sistema}:${x.usuario}:${x.status}`) } });
+    await registrar(c, { usuarioId: actor.id, acao: 'gclick.sondar_baixa', entidade: 'gclick', detalhes: { competencia: comp, liberada, status: tentativas.map((x) => `${x.usuario}:${x.status}`) } });
   });
   return sonda;
 }
