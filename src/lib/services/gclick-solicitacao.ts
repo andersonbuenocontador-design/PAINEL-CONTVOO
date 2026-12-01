@@ -115,12 +115,27 @@ async function reservar(actor: Actor, it: ItemSolicitacao, canal: 'gclick' | 'wh
 const concluir = (it: ItemSolicitacao, canal: string, ok: boolean, detalhe: string | null) =>
   query(`UPDATE gclick_envios SET status=$3, detalhe=$4, enviado_em=now() WHERE tarefa_id=$1 AND canal=$2`, [it.tarefaId, canal, ok ? 'ok' : 'erro', detalhe?.slice(0, 300) ?? null]);
 const msgErro = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** O G-Click recusou a própria API (erro 5xx/401/403): a mesma recusa vai se repetir em todas as tarefas. */
+class ApiRecusada extends AppError {}
+/** Depois de tantas recusas seguidas da API, o lote para (não adianta tentar centenas de tarefas iguais). */
+const RECUSAS_PARA_PARAR = 3;
+function controleRecusas() {
+  let seguidas = 0, motivo: string | null = null;
+  return {
+    get parado() { return motivo; },
+    ok() { seguidas = 0; },
+    falhou(e: unknown) { if (e instanceof ApiRecusada) { if (++seguidas >= RECUSAS_PARA_PARAR) motivo ??= e.message; } else seguidas = 0; },
+  };
+}
+/** Código de rastreio que o G-Click devolve nos erros (o suporte acha a falha por ele). */
+export function rastreioGclick(corpo: string) { return corpo.match(/"traceId"\s*:\s*"([^"]+)"/)?.[1] ?? null; }
 
 /** Até `limite` de cada vez, `paralelo` ao mesmo tempo (o G-Click e o Digisac não gostam de rajadas). */
 async function emLotes<T>(itens: T[], paralelo: number, fn: (x: T) => Promise<void>) {
   for (let i = 0; i < itens.length; i += paralelo) await Promise.all(itens.slice(i, i + paralelo).map(fn));
 }
-export type Resultado = { enviados: number; erros: number; pulados: number; primeiroErro: string | null; marcados?: number };
+export type Resultado = { enviados: number; erros: number; pulados: number; primeiroErro: string | null; marcados?: number;
+  /** tarefas não tentadas porque o G-Click recusou a API várias vezes seguidas (ficam para o próximo clique) */ naoTentadas?: number; parouPor?: string | null };
 
 const lerAtividades = async (t: string, it: ItemSolicitacao) =>
   [...await gclickGet<Atividade[]>(t, `/tarefas/${encodeURIComponent(it.tarefaId)}/atividades`)].sort((a, b) => Number(a.ordem) - Number(b.ordem));
@@ -140,7 +155,9 @@ async function postarResposta(t: string, cfg: ConfigSolicitacao, it: ItemSolicit
   try { r = await fetch(`${GCLICK_BASE}/atividades/resposta`, { method: 'POST', headers: { authorization: `Bearer ${t}`, accept: 'application/json' }, body: fd, signal: AbortSignal.timeout(60000) }); }
   catch { throw new AppError('O G-Click não respondeu a tempo.'); }
   const corpo = await r.text().catch(() => '');
-  if (r.status >= 500 || r.status === 401 || r.status === 403) throw new AppError(`O G-Click não aceitou o ✔/X pela API (erro ${r.status})${cfg.sistema ? '' : '. Ele pode exigir cadastro como sistema parceiro: peça ao suporte do G-Click o código do campo "sistema" para a API /atividades/resposta'}. Por enquanto, marque no G-Click à mão.`);
+  if (r.status >= 500 || r.status === 401 || r.status === 403) { const tr = rastreioGclick(corpo);
+    console.error('[gclick resposta]', r.status, it.tarefaId, tr ?? corpo.slice(0, 200));
+    throw new ApiRecusada(`O G-Click não aceitou o ✔/X pela API (erro ${r.status}${tr ? `, código de rastreio ${tr}` : ''})${cfg.sistema ? '' : '. Ele pode exigir cadastro como sistema parceiro: peça ao suporte do G-Click o código do campo "sistema" para a API /atividades/resposta'}. Por enquanto, marque no G-Click à mão.`); }
   if (!r.ok) throw new AppError(`G-Click recusou (${r.status}): ${corpo.slice(0, 200) || 'sem detalhe'}`);
   // o G-Click às vezes responde 200 com {"status":"erro","msg":...}
   if (/"status"\s*:\s*"erro"/i.test(corpo)) { const m = corpo.match(/"msg"\s*:\s*"([^"]*)"/); throw new AppError(`G-Click: ${m?.[1] ?? corpo.slice(0, 200)}`); }
@@ -187,12 +204,15 @@ export async function enviarPorGclick(actor: Actor, p: { competencia: string; te
   const { previa, t } = await montarPrevia(await credOuErro(), comp, cfg);
   let alvo = previa.porEmail.filter((x) => x.envio?.status !== 'ok' && x.envio?.status !== 'enviando');
   if (teste) alvo = alvo.slice(0, 1);
-  const res: Resultado = { enviados: 0, erros: 0, pulados: 0, primeiroErro: null };
+  const res: Resultado = { enviados: 0, erros: 0, pulados: 0, primeiroErro: null, naoTentadas: 0, parouPor: null };
+  const recusas = controleRecusas();
   await emLotes(alvo, 4, async (it) => {
+    if (recusas.parado) { res.naoTentadas!++; return; }
     if (!(await reservar(actor, it, 'gclick', comp))) { res.pulados++; return; }
-    try { const d = await responderAtividade(t, cfg, it, comp); await concluir(it, 'gclick', true, d); res.enviados++; }
-    catch (e) { await concluir(it, 'gclick', false, msgErro(e)); res.erros++; res.primeiroErro ??= `${it.empresa}: ${msgErro(e)}`; }
+    try { const d = await responderAtividade(t, cfg, it, comp); await concluir(it, 'gclick', true, d); res.enviados++; recusas.ok(); }
+    catch (e) { await concluir(it, 'gclick', false, msgErro(e)); res.erros++; res.primeiroErro ??= `${it.empresa}: ${msgErro(e)}`; recusas.falhou(e); }
   });
+  res.parouPor = recusas.parado;
   await registrar({ query } as never, { usuarioId: actor.id, acao: 'gclick.solicitacao_email', entidade: 'gclick', detalhes: { competencia: comp, teste, ...res } });
   return res;
 }
@@ -207,7 +227,8 @@ export async function enviarPorWhatsapp(actor: Actor, p: { competencia: string; 
   let alvo = previa.porWhatsapp.filter((x) => !feito(x.envio) || !feito(x.gclick));
   if (teste) alvo = alvo.slice(0, 1);
   const base = (process.env.APP_URL ?? '').replace(/\/$/, '');
-  const res: Resultado = { enviados: 0, erros: 0, pulados: 0, primeiroErro: null, marcados: 0 };
+  const res: Resultado = { enviados: 0, erros: 0, pulados: 0, primeiroErro: null, marcados: 0, naoTentadas: 0, parouPor: null };
+  const recusas = controleRecusas();
   const falhou = (it: ItemSolicitacao, m: string) => { res.erros++; res.primeiroErro ??= `${it.empresa}: ${m}`; };
   await emLotes(alvo, 3, async (it) => {
     let zapOk = feito(it.envio);
@@ -218,11 +239,14 @@ export async function enviarPorWhatsapp(actor: Actor, p: { competencia: string; 
       catch (e) { await concluir(it, 'whatsapp', false, msgErro(e)); falhou(it, msgErro(e)); }
     }
     // só marca no G-Click depois que o cliente recebeu o WhatsApp
+    // se o G-Click já recusou a API várias vezes, o WhatsApp sai mesmo assim; a marcação fica para o próximo clique
+    if (zapOk && !feito(it.gclick) && recusas.parado) { res.naoTentadas!++; return; }
     if (zapOk && !feito(it.gclick) && (await reservar(actor, it, 'gclick', comp))) {
-      try { await concluir(it, 'gclick', true, await marcarSemEmail(t, cfg, it, comp)); res.marcados!++; }
-      catch (e) { await concluir(it, 'gclick', false, msgErro(e)); falhou(it, `G-Click: ${msgErro(e)}`); }
+      try { await concluir(it, 'gclick', true, await marcarSemEmail(t, cfg, it, comp)); res.marcados!++; recusas.ok(); }
+      catch (e) { await concluir(it, 'gclick', false, msgErro(e)); falhou(it, `G-Click: ${msgErro(e)}`); recusas.falhou(e); }
     }
   });
+  res.parouPor = recusas.parado;
   await registrar({ query } as never, { usuarioId: actor.id, acao: 'gclick.solicitacao_whatsapp', entidade: 'gclick', detalhes: { competencia: comp, teste, ...res } });
   return res;
 }
@@ -284,7 +308,7 @@ export async function executarAgenda(d = new Date()): Promise<{ rodou: false; mo
   if (!r.rowCount) return { rodou: false, motivo: 'já rodou nesta competência' };
   const actor: Actor = { id: u.id, papel: 'admin' }; const partes: string[] = [];
   const passo = async (nome: string, fn: () => Promise<Resultado>) => {
-    try { const x = await fn(); partes.push(`${nome}: ${x.enviados} enviado(s)${x.marcados ? `, ${x.marcados} com X/✔ no G-Click` : ''}${x.pulados ? `, ${x.pulados} já enviado(s)` : ''}${x.erros ? `, ${x.erros} com erro (${x.primeiroErro})` : ''}`); }
+    try { const x = await fn(); partes.push(`${nome}: ${x.enviados} enviado(s)${x.marcados ? `, ${x.marcados} com X/✔ no G-Click` : ''}${x.pulados ? `, ${x.pulados} já enviado(s)` : ''}${x.erros ? `, ${x.erros} com erro (${x.primeiroErro})` : ''}${x.naoTentadas ? `, ${x.naoTentadas} não tentada(s) no G-Click (parou porque o G-Click recusou a API)` : ''}`); }
     catch (e) { partes.push(`${nome}: não rodou (${msgErro(e)})`); }
   };
   if (a.email) await passo('E-mail pelo G-Click', () => enviarPorGclick(actor, { competencia: comp, teste: false }));

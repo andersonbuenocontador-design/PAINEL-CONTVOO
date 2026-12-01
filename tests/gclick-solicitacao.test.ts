@@ -80,6 +80,33 @@ describe('G-Click: solicitação de documentos', () => {
     expect(await enviarPorGclick(admin, { competencia: '2026-11', teste: false })).toMatchObject({ enviados: 1, erros: 0 }); // o erro pode ser tentado de novo
     expect(posts[0]).not.toHaveProperty('sistema');
   });
+  it('e-mail: G-Click recusando a API 3 vezes seguidas para o lote, guarda o código de rastreio e deixa o resto para o próximo clique', async () => {
+    const extras = Array.from({ length: 8 }, (_, i) => ({ t: { id: `9.${i}`, nome: NOME, status: 'A', clienteId: 100 + i, clienteInscricao: `1122233300${String(i).padStart(4, '0')}`, dataCompetencia: '2026-11-01', dataVencimento: '2026-12-10' },
+      c: { id: 100 + i, nome: `CLIENTE ${i} LTDA`, apelido: `Cliente ${i}`, emails: [{ email: `c${i}@x.com` }], telefones: [] } }));
+    TAREFAS.push(...extras.map((x) => x.t)); CLIENTES.push(...extras.map((x) => x.c));
+    try {
+      const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
+      f.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/atividades/resposta') ? (posts.push({}), resp(500, '{"traceId":"abc123def","error":"Internal Server Error"}')) : orig(url, init));
+      const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: false });
+      // 9 abertas com e-mail + Mercado D (já com ✔): lotes de 4 → o 1º lote (4 tarefas) roda, depois para
+      expect(r.parouPor).toMatch(/erro 500, código de rastreio abc123def/);
+      expect(r.primeiroErro).toMatch(/código de rastreio abc123def/);
+      expect(r.naoTentadas).toBeGreaterThan(0); expect(r.erros + r.enviados + r.naoTentadas!).toBe(10);
+      expect(posts.length).toBeLessThanOrEqual(4);
+      f.mockImplementation(orig); posts.length = 0;
+      const r2 = await enviarPorGclick(admin, { competencia: '2026-11', teste: false }); // com o G-Click de volta, as erradas e as não tentadas vão
+      expect(r2).toMatchObject({ erros: 0, naoTentadas: 0, parouPor: null }); expect(r.enviados + r2.enviados).toBe(10);
+    } finally { TAREFAS.splice(-8); CLIENTES.splice(-8); }
+  });
+  it('WhatsApp: com o G-Click recusando a API, as mensagens saem mesmo assim e a marcação fica para depois', async () => {
+    const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
+    f.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/atividades/resposta') ? resp(500, '{"traceId":"t1"}') : orig(url, init));
+    const r = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
+    expect(r).toMatchObject({ enviados: 1, marcados: 0 }); expect(enviados).toHaveLength(1);
+    f.mockImplementation(orig);
+    const r2 = await enviarPorWhatsapp(admin, { competencia: '2026-11', teste: false });
+    expect(r2).toMatchObject({ enviados: 0, marcados: 1 }); expect(enviados).toHaveLength(1); // não manda o WhatsApp de novo
+  });
   it('e-mail: dá o ✔ com os campos certos; pula quem já tem ✔; não repete no 2º clique', async () => {
     await salvarConfigSolicitacao(admin, { sistema: 'SIS9', usuario: '', tarefa: NOME, mensagem: '' });
     expect(await enviarPorGclick(admin, { competencia: '2026-11', teste: true })).toMatchObject({ enviados: 1, erros: 0 });
