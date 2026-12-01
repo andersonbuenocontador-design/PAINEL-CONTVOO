@@ -26,13 +26,15 @@ export async function lerConfigSolicitacao(): Promise<ConfigSolicitacao> {
   let j: Partial<ConfigSolicitacao> = {}; try { j = v ? JSON.parse(v) : {}; } catch { /* config inválida: usa o padrão */ }
   return { sistema: j.sistema ?? '', usuario: j.usuario || 'gclickbot', tarefa: j.tarefa || TAREFA_PADRAO, motivoSemEmail: j.motivoSemEmail || MOTIVO_PADRAO, mensagem: j.mensagem || SOLICITACAO_PADRAO, mensagemPersonalizada: !!j.mensagem, codigoCheck: j.codigoCheck ?? '', codigoEnvio: j.codigoEnvio ?? '' };
 }
+/** O G-Click mostra a atividade da integração como "SOLDOC - Solicitação de Documentos Contábeis": fica só o código. */
+export const codigoDe = (v: string) => v.trim().replace(/^(\S+)\s+-\s+.*$/s, '$1').trim();
 const configSchema = z.object({
   sistema: z.string().trim().max(100),
   usuario: z.string().trim().max(100).transform((v) => v || 'gclickbot'),
   tarefa: z.string().trim().min(3, 'Informe o nome da tarefa do G-Click.').max(200),
   motivoSemEmail: z.string().trim().max(200).optional().transform((v) => v || MOTIVO_PADRAO),
-  codigoCheck: z.string().trim().max(60).optional().transform((v) => v ?? ''),
-  codigoEnvio: z.string().trim().max(60).optional().transform((v) => v ?? ''),
+  codigoCheck: z.string().trim().max(300).optional().transform((v) => codigoDe(v ?? '')).refine((v) => v.length <= 60 && !/\s/.test(v), 'Código da atividade inválido: use só o código (ex.: SOLDOC), sem espaços.'),
+  codigoEnvio: z.string().trim().max(300).optional().transform((v) => codigoDe(v ?? '')).refine((v) => v.length <= 60 && !/\s/.test(v), 'Código do X inválido: use só o código, sem espaços.'),
   mensagem: z.string().transform((v) => v.replace(/\r\n/g, '\n').trim()).refine((v) => v.length <= TAMANHO_MAX_SOLICITACAO, `Mensagem muito longa (máx. ${TAMANHO_MAX_SOLICITACAO} caracteres).`),
 });
 export async function salvarConfigSolicitacao(actor: Actor, input: z.input<typeof configSchema>) {
@@ -121,14 +123,26 @@ const concluir = (it: ItemSolicitacao, canal: string, ok: boolean, detalhe: stri
 const msgErro = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** O G-Click recusou a própria API (erro 5xx/401/403): a mesma recusa vai se repetir em todas as tarefas. */
 class ApiRecusada extends AppError {}
+/** A tarefa não tem a atividade com o código configurado (código errado ou a obrigação ainda sem a atividade da integração). */
+class SemAtividade extends AppError {}
 /** Depois de tantas recusas seguidas da API, o lote para (não adianta tentar centenas de tarefas iguais). */
 const RECUSAS_PARA_PARAR = 3;
+/** Tarefas seguidas sem a atividade da integração (e nenhuma deu certo) para parar: mais que um lote inteiro. */
+const SEM_ATIVIDADE_PARA_PARAR = 6;
+/** Quem falhou por não ter a atividade vai para o fim da fila (senão as mesmas tarefas fariam o lote parar sempre). */
+const semAtividadeAntes = (e: Envio | null) => /nenhuma atividade com o código/i.test(e?.detalhe ?? '');
+const porUltimoSemAtividade = <T,>(l: T[], envio: (x: T) => Envio | null) => [...l].sort((a, b) => Number(semAtividadeAntes(envio(a))) - Number(semAtividadeAntes(envio(b))));
 function controleRecusas() {
-  let seguidas = 0, motivo: string | null = null;
+  let seguidas = 0, semAtividade = 0, sucessos = 0, motivo: string | null = null;
   return {
     get parado() { return motivo; },
-    ok() { seguidas = 0; },
-    falhou(e: unknown) { if (e instanceof ApiRecusada) { if (++seguidas >= RECUSAS_PARA_PARAR) motivo ??= e.message; } else seguidas = 0; },
+    ok() { seguidas = 0; sucessos++; },
+    falhou(e: unknown) {
+      if (e instanceof ApiRecusada) { if (++seguidas >= RECUSAS_PARA_PARAR) motivo ??= e.message; return; }
+      seguidas = 0;
+      // se nenhuma tarefa deu certo e as primeiras não têm a atividade, é configuração: não adianta tentar as outras centenas
+      if (e instanceof SemAtividade && sucessos === 0 && ++semAtividade >= SEM_ATIVIDADE_PARA_PARAR) motivo ??= e.message;
+    },
   };
 }
 /** Código de rastreio que o G-Click devolve nos erros (o suporte acha a falha por ele). */
@@ -200,7 +214,7 @@ async function postarV2(t: string, cfg: ConfigSolicitacao, it: ItemSolicitacao, 
     throw new ApiRecusada(`O G-Click não aceitou a baixa pela API (erro ${r.status}${tr ? `, código de rastreio ${tr}` : ''})${msg && !tr ? `: ${msg}` : ''}. Por enquanto, marque no G-Click à mão.`); }
   if (usuarioNaoLigado(r)) throw new ApiRecusada(`O G-Click não achou o usuário ligado à integração (${msg}). Use "gclickbot" no campo de usuário da configuração.`);
   if (/sistema/i.test(r.corpo) && (r.status === 400 || r.status === 404)) throw new ApiRecusada(`O G-Click recusou o "ID do Sistema" "${cfg.sistema}" (${r.status}: ${msg}). Confira o ID em G-Click → Configurações → Integrações & API → Baixa Atividade → ⚙️ Configurar.`);
-  if (r.status === 404 && /nenhuma atividade/i.test(msg)) throw new AppError(`G-Click: nenhuma atividade com o código "${codigo}" nesta tarefa. Confira o código na lista de atividades da integração (e o departamento) e se a atividade da integração está na obrigação e nas tarefas abertas.`);
+  if (r.status === 404 && /nenhuma atividade/i.test(msg)) throw new SemAtividade(`G-Click: nenhuma atividade com o código "${codigo}" nesta tarefa. Confira o código na lista de atividades da integração (e o departamento) e se a atividade da integração está na obrigação e nas tarefas abertas.`);
   throw new AppError(`G-Click recusou (${r.status}): ${msg || 'sem detalhe'}`);
 }
 
@@ -258,7 +272,7 @@ export async function enviarPorGclick(actor: Actor, p: { competencia: string; te
   exigirAdmin(actor); const { competencia: comp, teste } = loteSchema.parse(p);
   const cfg = await lerConfigSolicitacao();
   const { previa, t } = await montarPrevia(await credOuErro(), comp, cfg);
-  let alvo = previa.porEmail.filter((x) => x.envio?.status !== 'ok' && x.envio?.status !== 'enviando');
+  let alvo = porUltimoSemAtividade(previa.porEmail.filter((x) => x.envio?.status !== 'ok' && x.envio?.status !== 'enviando'), (x) => x.envio);
   if (teste) alvo = alvo.slice(0, 1);
   const res: Resultado = { enviados: 0, erros: 0, pulados: 0, primeiroErro: null, naoTentadas: 0, parouPor: null };
   const recusas = controleRecusas();
@@ -280,7 +294,7 @@ export async function enviarPorWhatsapp(actor: Actor, p: { competencia: string; 
   const { previa, t } = await montarPrevia(await credOuErro(), comp, cfg);
   const feito = (e: Envio | null) => e?.status === 'ok' || e?.status === 'enviando';
   // falta o WhatsApp, ou falta o X/✔ no G-Click
-  let alvo = previa.porWhatsapp.filter((x) => !feito(x.envio) || !feito(x.gclick));
+  let alvo = porUltimoSemAtividade(previa.porWhatsapp.filter((x) => !feito(x.envio) || !feito(x.gclick)), (x) => x.gclick);
   if (teste) alvo = alvo.slice(0, 1);
   const base = (process.env.APP_URL ?? '').replace(/\/$/, '');
   const res: Resultado = { enviados: 0, erros: 0, pulados: 0, primeiroErro: null, marcados: 0, naoTentadas: 0, parouPor: null };

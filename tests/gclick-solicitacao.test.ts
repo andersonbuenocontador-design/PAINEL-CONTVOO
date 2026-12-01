@@ -9,7 +9,7 @@ vi.mock('../src/lib/services/digisac', () => ({
 }));
 import { getPool, query } from '../src/lib/db';
 import { limparMemoriaGclick, salvarAcessoGclick } from '../src/lib/services/gclick';
-import { CODIGO_SONDA, enviarPorGclick, enviarPorWhatsapp, executarAgenda, interpretarSonda, lerAgenda, lerConfigSolicitacao, lerSonda, previaSolicitacao, proximoEnvio, salvarAgenda, salvarConfigSolicitacao, sondarBaixaV2 } from '../src/lib/services/gclick-solicitacao';
+import { CODIGO_SONDA, codigoDe, enviarPorGclick, enviarPorWhatsapp, executarAgenda, interpretarSonda, lerAgenda, lerConfigSolicitacao, lerSonda, previaSolicitacao, proximoEnvio, salvarAgenda, salvarConfigSolicitacao, sondarBaixaV2 } from '../src/lib/services/gclick-solicitacao';
 import type { Actor } from '../src/lib/errors';
 
 let admin: Actor; let posts: Record<string, string>[]; let estado: Record<string, { c?: string; e?: string }>; let ignorarN = false;
@@ -161,6 +161,40 @@ describe('G-Click: solicitação de documentos', () => {
     await query(`DELETE FROM gclick_envios`);
     const r2 = await enviarPorGclick(admin, { competencia: '2026-11', teste: false });
     expect(r2.primeiroErro).toMatch(/não achou o usuário ligado à integração.*Use "gclickbot"/); expect(r2.primeiroErro).not.toMatch(/recusou o "ID do Sistema"/);
+  });
+  it('integração: aceita o código colado como o G-Click mostra ("SOLDOC - Descrição") e guarda só o código', async () => {
+    expect(codigoDe('SOLDOC - Solicitação de Documentos Contábeis')).toBe('SOLDOC');
+    expect(codigoDe('  ICMS-DARE-SC-2496 - DARE-SC 2496 - ICMS Crédito Presumido ')).toBe('ICMS-DARE-SC-2496');
+    expect(codigoDe('Guia_Sefaz_PA_ICMS')).toBe('Guia_Sefaz_PA_ICMS'); expect(codigoDe('')).toBe('');
+    await salvarConfigSolicitacao(admin, { sistema: '98', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'SOLDOC - Solicitação de Documentos Contábeis', codigoEnvio: '' });
+    expect(await lerConfigSolicitacao()).toMatchObject({ codigoCheck: 'SOLDOC', codigoEnvio: '' });
+    await expect(salvarConfigSolicitacao(admin, { sistema: '98', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'SOL DOC', codigoEnvio: '' })).rejects.toThrow(/só o código/);
+  });
+  it('integração: tarefas sem a atividade (obrigação ainda sem a atividade da integração) param o lote em 6, e voltam para o fim da fila', async () => {
+    const extras = Array.from({ length: 8 }, (_, i) => ({ t: { id: `8.${i}`, nome: NOME, status: 'A', clienteId: 200 + i, clienteInscricao: `5522233300${String(i).padStart(4, '0')}`, dataCompetencia: '2026-11-01', dataVencimento: '2026-12-10' },
+      c: { id: 200 + i, nome: `EMPRESA ${i} LTDA`, apelido: `Empresa ${i}`, emails: [{ email: `e${i}@x.com` }], telefones: [] } }));
+    TAREFAS.push(...extras.map((x) => x.t)); CLIENTES.push(...extras.map((x) => x.c));
+    try {
+      await salvarConfigSolicitacao(admin, { sistema: '98', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'SOLDOC', codigoEnvio: '' });
+      const vistos: string[] = []; let ok = new Set<string>();
+      const f = fetch as unknown as ReturnType<typeof vi.fn>; const orig = f.getMockImplementation()!;
+      f.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (!url.endsWith('/v2/atividades/resposta')) return orig(url, init);
+        const b = Object.fromEntries((init!.body as FormData).entries()) as Record<string, string>; vistos.push(b.inscricao);
+        return ok.has(b.inscricao) ? resp(201, {}) : resp(404, { mensagem: 'Não foi encontrada nenhuma atividade para processar' });
+      });
+      // 10 tarefas com e-mail (Empresa 0–7, Mercado D, Padaria A), nenhuma tem a atividade: para em 6–8 chamadas
+      const r = await enviarPorGclick(admin, { competencia: '2026-11', teste: false });
+      expect(r.parouPor).toMatch(/nenhuma atividade com o código "SOLDOC"/); expect(r.naoTentadas).toBeGreaterThan(0);
+      expect(vistos.length).toBeGreaterThanOrEqual(6); expect(vistos.length).toBeLessThanOrEqual(8); expect(r.erros + r.naoTentadas!).toBe(10);
+      // próximo clique: as que nunca foram tentadas vão primeiro; com uma dando certo, o lote não para mais
+      const tentadasAntes = new Set(vistos); vistos.length = 0; ok = new Set(['11222333000181']); // Padaria A
+      const r2 = await enviarPorGclick(admin, { competencia: '2026-11', teste: false });
+      const todas = [...extras.map((x) => x.t.clienteInscricao), '12345678000195', '11222333000181'];
+      const nuncaTentadas = todas.filter((x) => !tentadasAntes.has(x)); expect(nuncaTentadas.length).toBeGreaterThan(0);
+      expect(nuncaTentadas.every((x) => vistos.slice(0, 4).includes(x))).toBe(true); // as nunca tentadas saem no 1º lote (de 4)
+      expect(r2).toMatchObject({ enviados: 1, parouPor: null }); expect(vistos).toHaveLength(10);
+    } finally { TAREFAS.splice(-8); CLIENTES.splice(-8); }
   });
   it('integração: sem ID do Sistema avisa antes de chamar o G-Click; cliente sem e-mail sem apelido do X fica para marcar à mão', async () => {
     await salvarConfigSolicitacao(admin, { sistema: '', usuario: 'gclickbot', tarefa: NOME, mensagem: '', codigoCheck: 'CHK', codigoEnvio: '' });
