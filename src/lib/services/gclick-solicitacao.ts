@@ -355,3 +355,15 @@ export async function resumoSolicitacao(competencia: string) {
   const { agenda } = await lerAgenda();
   return { gclick: r.gclick as number, whatsapp: r.whatsapp as number, erros: r.erros as number, agenda, ligado: !!(await lerCred()) };
 }
+
+/** Diagnóstico (só leitura): a 1ª tarefa aberta da competência e as atividades dela como o G-Click devolve, sem alterar nada.
+ *  Serve para achar o "código de integração" das atividades e o formato que a API usa. */
+export async function diagnosticoSolicitacao(actor: Actor, competencia: string) {
+  exigirAdmin(actor); const comp = competenciaSchema.parse(competencia);
+  const cfg = await lerConfigSolicitacao(); const t = await token(await credOuErro());
+  const tarefas = await tarefasDaCompetencia(t, cfg.tarefa, comp);
+  const tarefa = tarefas.find((x) => ABERTA.has(x.status)) ?? tarefas[0];
+  if (!tarefa) return { competencia: comp, total: 0, tarefa: null, atividades: null };
+  const atividades = await gclickGet<unknown>(t, `/tarefas/${encodeURIComponent(tarefa.id)}/atividades`);
+  return { competencia: comp, total: tarefas.length, tarefa, atividades };
+}

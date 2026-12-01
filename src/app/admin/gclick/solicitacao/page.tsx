@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { exigirUsuario } from '@/lib/session';
 import { statusGclick } from '@/lib/services/gclick';
-import { lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, type ItemSolicitacao, type PreviaSolicitacao } from '@/lib/services/gclick-solicitacao';
+import { diagnosticoSolicitacao, lerAgenda, lerConfigSolicitacao, previaSolicitacao, proximoEnvio, type ItemSolicitacao, type PreviaSolicitacao } from '@/lib/services/gclick-solicitacao';
 import { digisacPronto } from '@/lib/services/digisac';
 import { mesPorExtenso } from '@/lib/services/integracao';
 import { mensagemDeErro } from '@/lib/actions-util';
@@ -32,7 +32,7 @@ function Lista({ itens, coluna }: { itens: ItemSolicitacao[]; coluna: 'email' | 
 const pendentes = (l: ItemSolicitacao[], comGclick = false) => l.filter((x) => x.envio?.status !== 'ok' || (comGclick && x.gclick?.status !== 'ok')).length;
 
 /** Solicitação de documentos do G-Click em dois cliques: ✔ no G-Click (que manda o e-mail) e WhatsApp para quem não tem e-mail. */
-export default async function Solicitacao({ searchParams }: { searchParams: Promise<{ competencia?: string; buscar?: string; erro?: string; ok?: string }> }) {
+export default async function Solicitacao({ searchParams }: { searchParams: Promise<{ competencia?: string; buscar?: string; erro?: string; ok?: string; diag?: string }> }) {
   const u = await exigirUsuario('admin'); const sp = await searchParams;
   const opcoes = competencias(); const comp = sp.competencia && /^\d{4}-\d{2}$/.test(sp.competencia) ? sp.competencia : opcoes[1];
   const [st, cfg, zap, { agenda, ultima }] = await Promise.all([statusGclick(u), lerConfigSolicitacao(), digisacPronto(), lerAgenda()]);
@@ -103,5 +103,13 @@ export default async function Solicitacao({ searchParams }: { searchParams: Prom
     </section>}
 
     {st.ligado && <section className="card emp-bloco" id="config"><h2>Configuração</h2><EditorSolicitacao cfg={cfg} competencia={comp} /></section>}
+
+    {st.ligado && <section className="card emp-bloco" id="diag"><h2>Diagnóstico do G-Click</h2>
+      <p className="soon">Só lê (não marca nada): mostra a 1ª tarefa aberta de &quot;{cfg.tarefa}&quot; em {mesPorExtenso(comp)} e as atividades dela exatamente como o G-Click devolve. Serve para achar o código de integração das atividades.</p>
+      {sp.diag === '1' ? await (async () => {
+        try { const d = await diagnosticoSolicitacao(u, comp); return <><p><strong>{d.total}</strong> tarefa(s) encontradas.</p><pre className="diag-json" style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: 520, overflow: 'auto' }}>{JSON.stringify({ tarefa: d.tarefa, atividades: d.atividades }, null, 2)}</pre></>; }
+        catch (e) { return <p className="sol-erro">{mensagemDeErro(e)}</p>; }
+      })() : <Link className="btn" href={`?competencia=${comp}&diag=1#diag`}>Ver atividades no G-Click</Link>}
+    </section>}
   </main></>);
 }
