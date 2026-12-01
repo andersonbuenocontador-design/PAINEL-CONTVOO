@@ -28,5 +28,5 @@ export async function acaoSalvarAgenda(fd: FormData) {
 }
 export async function acaoSondarV2(fd: FormData) {
   const u = await exigirUsuario('admin');
-  await executar(`${V}?competencia=${comp(fd)}#diag`, 'Teste da API de baixa feito: veja o resultado no Diagnóstico.', () => sondarBaixaV2(u, comp(fd)));
+  await executar(`${V}?competencia=${comp(fd)}#diag`, 'Teste da API de baixa feito: veja o resultado no Diagnóstico.', () => sondarBaixaV2(u, comp(fd), new Date(), s(fd, 'sistemaTeste')));
 }
