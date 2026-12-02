@@ -394,11 +394,11 @@ header.top .tema-botao{border:0!important;box-shadow:none!important}
 .sol-resumo span{color:var(--muted,#64748b);font-size:.85rem}
 .sol-passo h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .sol-passo h2 small{font-weight:500;font-size:.85rem}
-.sol-num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#1d4ed8;color:#fff;font-size:.9rem}
+.sol-num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--pri);color:#fff;font-size:.9rem}
 .sol-passo .row{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
 .sol-ok{color:#047857;font-weight:600}
 .sol-erro{color:#b91c1c}
-.sol-detalhe summary{cursor:pointer;color:#1d4ed8;margin:6px 0}
+.sol-detalhe summary{cursor:pointer;color:var(--pri);margin:6px 0}
 @media (max-width:760px){.sol-resumo{grid-template-columns:repeat(2,1fr)}}
 .doc2-btn:disabled,.doc2-btn[disabled]{opacity:.45;cursor:not-allowed;filter:grayscale(.4)}
 .sol-mes{display:flex;gap:8px;align-items:center}
@@ -410,4 +410,124 @@ header.top .tema-botao{border:0!important;box-shadow:none!important}
 .sol-prox{background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:8px 12px;color:#1e3a8a}
 .inicio-cartao.inicio-barra{grid-column:1/-1;align-items:center}
 .inicio-barra .corpo{flex:1}
-.inicio-barra-ir{display:inline-flex;align-items:center;gap:6px;background:#1d4ed8;color:#fff;font-weight:600;padding:8px 14px;border-radius:10px;white-space:nowrap}
+.inicio-barra-ir{display:inline-flex;align-items:center;gap:6px;background:var(--pri);color:#fff;font-weight:600;padding:8px 14px;border-radius:10px;white-space:nowrap}
+
+/* =====================================================================
+   Acabamento visual (dez/2026) — só aparência: nenhuma tela mudou de estrutura.
+   Uma linguagem só para o painel inteiro: mesma fonte, mesmos campos, mesmos
+   botões, rótulos sem CAIXA ALTA, fundo mais calmo. O destaque forte fica só
+   na faixa azul-marinho "Para fazer agora"; o resto é discreto.
+   ===================================================================== */
+:root{
+  --bg:#f4f6f9;--tx:#172033;--mut:#5f6b7d;--bd:#e2e6ed;--bd-forte:#cfd6e0;
+  --pri:#1f5eff;--pri-esc:#1748d6;--pri-suave:#eef3ff;
+  --raio:14px;--raio-campo:10px;
+  --sombra:0 1px 2px rgb(16 24 40 / .04),0 1px 3px rgb(16 24 40 / .05);
+  --sombra-alta:0 10px 26px rgb(16 24 40 / .09);
+  --anel:0 0 0 3px rgb(31 94 255 / .2);
+}
+body{line-height:1.5;text-rendering:optimizeLegibility}
+::selection{background:rgb(31 94 255 / .18)}
+h1,h2,h3{letter-spacing:-.015em;line-height:1.22;text-wrap:balance}
+h1{font-weight:750}h2{font-weight:650}
+p{text-wrap:pretty}
+
+/* fundo: as linhas da marca ficam como marca-d'água, sem disputar com o conteúdo */
+body::before{opacity:.055}body::after{opacity:.03}
+
+/* links: azul da marca, sublinhado fino */
+a{color:var(--pri);text-decoration-thickness:1px;text-underline-offset:3px}
+a:hover{color:var(--pri-esc)}
+a:not([class]){text-decoration-color:rgb(31 94 255 / .35)}a:not([class]):hover{text-decoration-color:currentColor}
+
+/* foco visível igual em tudo que se navega pelo teclado */
+:where(a,button,.btn,summary,label,[tabindex]):focus-visible{outline:2px solid var(--pri);outline-offset:2px;border-radius:6px}
+
+/* campos: mesma altura, mesma borda, seta própria no select, anel azul ao focar */
+input:where(:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]):not([type=range])),select,textarea{
+  min-height:40px;padding:8px 12px;border:1px solid var(--bd-forte);border-radius:var(--raio-campo);background-color:#fff;color:var(--tx);font:inherit;
+  transition:border-color .15s,box-shadow .15s}
+select{appearance:none;-webkit-appearance:none;padding-right:34px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b7d' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 11px center;background-size:15px}
+input:hover,select:hover,textarea:hover{border-color:#b6bfcc}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--pri);box-shadow:var(--anel)}
+input::placeholder,textarea::placeholder{color:#98a2b3}
+input[type=checkbox],input[type=radio]{accent-color:var(--pri);width:16px;height:16px;vertical-align:-3px}
+label{color:#475467;font-weight:500}
+
+/* botões: peso 600, cantos iguais aos campos, resposta clara ao passar o mouse */
+button,.btn{font-weight:600;border-radius:var(--raio-campo);line-height:1.25;transition:background-color .15s,border-color .15s,color .15s,box-shadow .15s}
+button:not([class]):hover{background-color:var(--pri-esc)}
+button.sec:hover,.btn.sec:hover{border-color:#b6bfcc;background:#f8fafc}
+button.danger:hover{background:#912018}
+button:disabled{opacity:.5;cursor:not-allowed}
+.comp-mini button,.card.row button{min-height:40px}
+
+/* cartões: um raio, uma borda, uma sombra leve */
+.card{border-radius:var(--raio);border-color:var(--bd);box-shadow:var(--sombra)}
+.inicio-cartao,.inicio-mini,.emp-cartao,.doc2-card,.mural-card,.atalho,.kpi{box-shadow:var(--sombra)}
+.inicio-cartao:hover,.mural-card:hover,.atalho:hover{box-shadow:var(--sombra-alta)}
+
+/* rótulos e cabeçalhos de tabela: sem CAIXA ALTA espaçada, só peso e cor */
+.inicio-secao,.inicio-atencao h2,.kpi>span:first-child,.ent-tabela table th,.aviso-lucros h2,.lateral-titulo{text-transform:none;letter-spacing:0}
+.inicio-secao{font-size:.95rem;font-weight:650;color:var(--tx);margin:30px 0 12px}
+.inicio-atencao h2{font-size:.95rem;font-weight:600;color:rgb(255 255 255 / .82)}
+.kpi>span:first-child{font-size:.85rem;color:var(--mut)}
+.aviso-lucros h2{font-size:1.02rem}
+
+/* tabelas: cabeçalho discreto, números alinhados, linha realçada ao passar o mouse */
+th{font-size:.82rem;font-weight:600;color:var(--mut);background:transparent}
+.ent-tabela table th{font-size:.82rem}
+td{font-variant-numeric:tabular-nums}
+tbody tr:hover>td{background-color:#f8fafc}
+
+/* pílulas de situação: mesmo formato em todas as telas */
+.tag,.ent-chip,.doc2-status,.mural-status,.chip-lucro,.d2-chip,.docs-selo{font-weight:600;letter-spacing:0}
+
+/* avisos */
+.msg-err,.msg-ok{border-radius:var(--raio-campo);padding:11px 14px;font-weight:500}
+.msg-err{border:1px solid #f5c2bd}.msg-ok{border:1px solid #b7e4cc}
+
+/* números grandes do resumo do cliente */
+.kpi{border-color:var(--bd);border-radius:var(--raio);padding:16px 18px}.kpi strong{font-size:1.55rem;letter-spacing:-.02em}
+.barra{background:#edf0f4}.barra>div{background:var(--pri)}
+
+/* conciliação: mesma fonte do resto do painel (a Inter não carregava ali), valores em
+   números tabulares da própria Inter, rótulos sem caixa alta, cantos iguais ao painel */
+:root .conc{--f-ui:"Inter Variable","Inter","Segoe UI",system-ui,sans-serif;--r:14px}
+:root .conc .num,:root .conc .kpi-c strong,:root .conc .saldo-form input{font-family:var(--f-ui);font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+:root .conc .num{font-size:13.5px}
+:root .conc .eyebrow,:root .conc th,:root .conc .ai-marca,:root .conc .kpi-c>span,:root .conc .ficou>span{text-transform:none;letter-spacing:0}
+:root .conc .eyebrow,:root .conc .ai-marca{font-size:12.5px}
+:root .conc th{font-size:12.5px}
+:root .conc .kpi-c>span,:root .conc .ficou>span{font-size:12.5px}
+:root .conc .btn{border-radius:var(--raio-campo)}
+:root .conc input[type=text],:root .conc input[type=search],:root .conc select,:root .conc textarea{border-radius:8px}
+:root .conc select{padding-right:32px;appearance:none;-webkit-appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f6b7d' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center;background-size:14px}
+:root .conc td,:root .conc .val-ent,:root .conc .val-sai{font-variant-numeric:tabular-nums}
+:root .conc .kpi-c strong{font-size:1.35rem;letter-spacing:-.01em}
+:root .conc .mes-topo select{min-width:120px}
+
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+/* ---- modo noite do acabamento ---- */
+:root[data-theme="dark"]{--bd-forte:#34475e;--pri-esc:#7aa2ff;--pri-suave:#1b2c4a;--anel:0 0 0 3px rgb(91 140 255 / .3);
+  --sombra:0 1px 2px rgb(0 0 0 / .25);--sombra-alta:0 10px 26px rgb(0 0 0 / .4)}
+html:root[data-theme="dark"] input:where(:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]):not([type=range])),
+html:root[data-theme="dark"] textarea{background-color:#0f1c2b;border-color:var(--bd-forte)}
+html:root[data-theme="dark"] .conc select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa8b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:14px}
+html:root[data-theme="dark"] select{background-color:#0f1c2b;border-color:var(--bd-forte);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa8b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 11px center;background-size:15px}
+:root[data-theme="dark"] input:hover,:root[data-theme="dark"] select:hover,:root[data-theme="dark"] textarea:hover{border-color:#4a6079}
+:root[data-theme="dark"] input:focus,:root[data-theme="dark"] select:focus,:root[data-theme="dark"] textarea:focus{border-color:var(--pri)}
+:root[data-theme="dark"] label{color:#b4c0cd}
+:root[data-theme="dark"] .inicio-secao{color:var(--tx)}
+:root[data-theme="dark"] tbody tr:hover>td{background-color:#13233a}
+:root[data-theme="dark"] button.sec:hover,:root[data-theme="dark"] .btn.sec:hover{background:#22344b;border-color:#4a6079}
+:root[data-theme="dark"] .msg-err{border-color:#6b2a24}:root[data-theme="dark"] .msg-ok{border-color:#1d5b3d}
+:root[data-theme="dark"] .barra{background:#1f3044}
+:root[data-theme="dark"] a:not([class]){text-decoration-color:rgb(143 180 255 / .4)}
