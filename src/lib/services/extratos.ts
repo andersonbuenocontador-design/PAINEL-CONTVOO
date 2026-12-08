@@ -147,7 +147,9 @@ export async function excluirImportacao(actor: Actor, id: string) {
     await registrar(c, { usuarioId: actor.id, empresaId: i.empresa_id, acao: 'importacao.excluir', entidade: 'importacao', entidadeId: id, detalhes: { lancamentos: r.rowCount, arquivo: i.nome_arquivo } });
   });
 }
-/** Grava as movimentações. Duplicadas certas e fora do período nunca entram; possíveis duplicadas só se listadas em `incluirPossiveis` (índices). */
+/** Grava as movimentações. Duplicadas certas nunca entram; possíveis duplicadas só se listadas em `incluirPossiveis` (índices).
+ *  Linhas de outro mês (extrato que passa da virada do mês) vão para a competência do próprio mês, desde que ela ainda esteja
+ *  aberta (não enviada nem concluída); se estiver fechada, ficam de fora. */
 export async function confirmarImportacao(actor: Actor, id: string, incluirPossiveis: number[] = []) {
   const i = await carregarImportacao(actor, id);
   await exigirEditavel(actor, i.empresa_id, i.competencia);
@@ -156,20 +158,31 @@ export async function confirmarImportacao(actor: Actor, id: string, incluirPossi
     const atual = (await c.query('SELECT status,dados FROM importacoes WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (atual.status !== 'previa') throw new AppError('Esta importação já foi concluída ou cancelada.');
     const linhas = atual.dados as LinhaPrevia[]; const extras = new Set(incluirPossiveis);
-    let gravadas = 0, ignoradas = 0;
+    let gravadas = 0, ignoradas = 0; const outrosMeses: Record<string, number> = {};
+    const aberta = new Map<string, boolean>(); // competência de outro mês ainda aberta?
     for (let k = 0; k < linhas.length; k++) {
       const l = linhas[k];
-      if (l.foraPeriodo || l.duplicada === 'certa' || (l.duplicada === 'possivel' && !extras.has(k)) || l.valor === 0) { ignoradas++; continue; }
+      if (l.duplicada === 'certa' || (l.duplicada === 'possivel' && !extras.has(k)) || l.valor === 0) { ignoradas++; continue; }
+      const comp = l.foraPeriodo ? l.data.slice(0, 7) : i.competencia as string;
+      if (l.foraPeriodo) {
+        if (!aberta.has(comp)) {
+          const st = (await c.query('SELECT status FROM conciliacoes WHERE empresa_id=$1 AND competencia=$2', [i.empresa_id, comp])).rows[0]?.status;
+          aberta.set(comp, st !== 'enviada' && st !== 'concluida');
+        }
+        if (!aberta.get(comp)) { ignoradas++; continue; }
+      }
       const r = await c.query(
         `INSERT INTO movimentacoes(empresa_id,conta_id,importacao_id,competencia,data,descricao_original,valor_centavos,saldo_centavos,id_externo,documento,chave_normalizada)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
-        [i.empresa_id, i.conta_id, id, i.competencia, l.data, l.descricao, l.valor, l.saldo, l.idExterno, l.documento, chaveNormalizada(l.descricao)]);
-      if (r.rowCount) gravadas++; else ignoradas++;
+        [i.empresa_id, i.conta_id, id, comp, l.data, l.descricao, l.valor, l.saldo, l.idExterno, l.documento, chaveNormalizada(l.descricao)]);
+      if (!r.rowCount) ignoradas++;
+      else if (l.foraPeriodo) outrosMeses[comp] = (outrosMeses[comp] ?? 0) + 1;
+      else gravadas++;
     }
     await classificarImportacao(c, i.empresa_id, id);
     await c.query(`UPDATE importacoes SET status='confirmada', confirmada_em=now(), dados='[]'::jsonb WHERE id=$1`, [id]);
-    await registrar(c, { usuarioId: actor.id, empresaId: i.empresa_id, acao: 'importacao.confirmar', entidade: 'importacao', entidadeId: id, detalhes: { gravadas, ignoradas } });
-    return { gravadas, ignoradas };
+    await registrar(c, { usuarioId: actor.id, empresaId: i.empresa_id, acao: 'importacao.confirmar', entidade: 'importacao', entidadeId: id, detalhes: { gravadas, ignoradas, outrosMeses } });
+    return { gravadas, ignoradas, outrosMeses };
   });
 }
 export async function listarImportacoes(actor: Actor, empresaId: string, competencia: string) {
@@ -198,7 +211,8 @@ export async function importarDireto(actor: Actor, p: { empresaId: string; conta
   const r = await confirmarImportacao(actor, id, []);
   const contaId = (await query('SELECT conta_id FROM importacoes WHERE id=$1', [id])).rows[0].conta_id as string;
   const res = prev.resumo as { duplicadasCertas: number; duplicadasPossiveis: number; foraPeriodo: number; conferenciaSaldo: { confere: boolean | null } | null };
-  return { competencia, contaId, gravadas: r.gravadas, jaExistiam: res.duplicadasCertas + res.duplicadasPossiveis, outroMes: res.foraPeriodo, banco: prev.conta?.banco as string | undefined, saldoConfere: res.conferenciaSaldo?.confere ?? null };
+  const levados = Object.values(r.outrosMeses).reduce((a, n) => a + n, 0);
+  return { competencia, contaId, gravadas: r.gravadas, jaExistiam: res.duplicadasCertas + res.duplicadasPossiveis, outrosMeses: r.outrosMeses, outroMes: Math.max(0, res.foraPeriodo - levados), banco: prev.conta?.banco as string | undefined, saldoConfere: res.conferenciaSaldo?.confere ?? null };
 }
 
 /** Barra extrato do período errado: se nenhum lançamento cai no mês pedido, o cliente provavelmente escolheu o arquivo errado.
@@ -278,7 +292,8 @@ export function resumoImportacao(r: Awaited<ReturnType<typeof importarDireto>>, 
   const partes = [r.gravadas ? `${r.gravadas} lançamento(s)${r.banco ? ` do ${r.banco}` : ''} foram para a conciliação de ${mes(r.competencia)}` : 'Nenhum lançamento novo neste extrato'];
   if (mesPedido && mesPedido !== r.competencia) partes.push(`o extrato é de ${mes(r.competencia)}`);
   if (r.jaExistiam) partes.push(`${r.jaExistiam} já existiam e foram ignorados`);
-  if (r.outroMes) partes.push(`${r.outroMes} de outro mês ficaram de fora`);
+  for (const [c, n] of Object.entries(r.outrosMeses ?? {})) partes.push(`${n} de ${mes(c)} foram para a conciliação de ${mes(c)}`);
+  if (r.outroMes) partes.push(`${r.outroMes} de outro mês ficaram de fora (a competência já foi enviada ou concluída)`);
   if (r.saldoConfere === true) partes.push('saldo do extrato conferido');
   if (r.saldoConfere === false) partes.push('ATENÇÃO: o saldo do extrato não fechou; confira se faltou alguma página');
   return partes.join('; ') + '.';

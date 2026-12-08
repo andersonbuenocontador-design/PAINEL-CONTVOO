@@ -24,7 +24,8 @@ export async function acaoConfirmarImportacao(fd: FormData) {
   let destino: string;
   try {
     const r = await confirmarImportacao(u, s(fd, 'id'), fd.getAll('incluir').map(Number).filter(Number.isInteger));
-    destino = `${base}?competencia=${competencia}&ok=${encodeURIComponent(`${r.gravadas} movimentação(ões) importada(s); ${r.ignoradas} ignorada(s).`)}`;
+    const outros = Object.entries(r.outrosMeses).map(([c, n]) => `; ${n} foram para ${c.slice(5)}/${c.slice(0, 4)}`).join('');
+    destino = `${base}?competencia=${competencia}&ok=${encodeURIComponent(`${r.gravadas} movimentação(ões) importada(s)${outros}; ${r.ignoradas} ignorada(s).`)}`;
   } catch (e) { destino = `${base}/importacao/${s(fd, 'id')}?erro=${encodeURIComponent(mensagemDeErro(e))}`; }
   redirect(destino);
 }

@@ -142,7 +142,7 @@ export async function PreviaPagina({ u, empresaId, id, sp, base }: { u: UsuarioS
       {r.arquivoRepetido && <div className="msg-err">Este mesmo arquivo já foi importado nesta conta antes.</div>}
       {r.duplicadasCertas > 0 && <div className="msg-err">{r.duplicadasCertas} movimentação(ões) já importada(s) (mesmo identificador do banco) — não serão importadas de novo.</div>}
       {r.duplicadasPossiveis > 0 && <div className="msg-err">{r.duplicadasPossiveis} movimentação(ões) parecem repetidas (mesma data, valor e descrição de uma importação anterior). Marque abaixo apenas as que são legítimas.</div>}
-      {r.foraPeriodo > 0 && <div className="msg-err">{r.foraPeriodo} movimentação(ões) são de outro mês e não serão importadas nesta competência.</div>}
+      {r.foraPeriodo > 0 && <div className="msg-err">{r.foraPeriodo} movimentação(ões) são de outro mês: ao importar, vão para a conciliação do próprio mês (se ele ainda estiver aberto).</div>}
       {r.incompletos > 0 && <div className="msg-err">{r.incompletos} linha(s) não puderam ser lidas: {r.erros.map((x) => `linha ${x.linha} (${x.motivo})`).join('; ')}.</div>}
       {cs ? (cs.confere === null ? <p className="soon">O arquivo não traz saldo inicial e final; a conferência de saldo não pôde ser feita.</p>
         : cs.confere ? <div className="msg-ok">Saldo confere: {brl(cs.saldoAnterior ?? 0)} + movimentos = {brl(cs.saldoCalculado ?? 0)} (saldo final do extrato).</div>

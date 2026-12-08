@@ -47,7 +47,7 @@ describe('importação com prévia', () => {
     expect((await query('SELECT count(*)::int n FROM movimentacoes')).rows[0].n).toBe(0);
     const p = await X.obterPrevia(ua, id);
     expect(p.resumo).toMatchObject({ registros: 2, entradas: 150000, saidas: -45000, aImportar: 2, duplicadasCertas: 0 });
-    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 2, ignoradas: 0 });
+    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 2, ignoradas: 0, outrosMeses: {} });
     const m = await K.listarConciliacao(ua, empA, C);
     expect(m.map((x) => [x.descricao_original, x.valor])).toEqual([['PIX RECEBIDO - CLIENTE EXEMPLO', 150000], ['PAGAMENTO - FORNECEDOR EXEMPLO', -45000]]);
     await expect(X.confirmarImportacao(ua, id)).rejects.toThrow(/já foi concluída/);
@@ -62,7 +62,7 @@ describe('importação com prévia', () => {
     await importar(ua, empA, contaA, 'a.ofx', fx('exemplo_ofx_nao_oficial.ofx'));
     const id = await X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'a.ofx', dados: fx('exemplo_ofx_nao_oficial.ofx') });
     expect((await X.obterPrevia(ua, id)).resumo).toMatchObject({ duplicadasCertas: 2, aImportar: 0, arquivoRepetido: true });
-    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 0, ignoradas: 2 });
+    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 0, ignoradas: 2, outrosMeses: {} });
     expect((await K.listarConciliacao(ua, empA, C)).length).toBe(2);
   });
   it('CSV sem ID: repetidos no mesmo arquivo são legítimos; reimportação é "possível duplicada" e só entra se o usuário marcar', async () => {
@@ -71,13 +71,20 @@ describe('importação com prévia', () => {
     const id = await X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'a.csv', dados: arq });
     const p = await X.obterPrevia(ua, id);
     expect(p.resumo).toMatchObject({ duplicadasPossiveis: 2, aImportar: 0 });
-    expect(await X.confirmarImportacao(ua, id, [0])).toEqual({ gravadas: 1, ignoradas: 1 });
+    expect(await X.confirmarImportacao(ua, id, [0])).toEqual({ gravadas: 1, ignoradas: 1, outrosMeses: {} });
   });
-  it('linhas de outra competência ficam de fora; linhas ruins aparecem como incompletas', async () => {
-    const arq = csv(['01/10/2026;OK;10,00', '01/09/2026;SETEMBRO;20,00', '99/99/2026;RUIM;1,00']);
+  it('linhas de outro mês vão para a competência do próprio mês; linhas ruins aparecem como incompletas', async () => {
+    const arq = csv(['01/10/2026;OK;10,00', '01/11/2026;NOVEMBRO;20,00', '99/99/2026;RUIM;1,00']);
     const id = await X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'a.csv', dados: arq });
     expect((await X.obterPrevia(ua, id)).resumo).toMatchObject({ registros: 2, foraPeriodo: 1, incompletos: 1, aImportar: 1 });
-    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 1, ignoradas: 1 });
+    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 1, ignoradas: 0, outrosMeses: { '2026-11': 1 } });
+    const comps = (await query('SELECT competencia, descricao_original d FROM movimentacoes WHERE importacao_id=$1 ORDER BY data', [id])).rows;
+    expect(comps.map((r) => [r.competencia, r.d])).toEqual([['2026-10', 'OK'], ['2026-11', 'NOVEMBRO']]);
+  });
+  it('linha de outro mês já enviado/concluído fica de fora', async () => {
+    await query(`INSERT INTO conciliacoes(empresa_id,competencia,status) VALUES ($1,'2026-09','concluida') ON CONFLICT (empresa_id,competencia) DO UPDATE SET status='concluida'`, [empA]);
+    const id = await X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'b.csv', dados: csv(['02/10/2026;OK2;10,00', '30/09/2026;SETEMBRO;20,00']) });
+    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 1, ignoradas: 1, outrosMeses: {} });
   });
   it('PDF e lixo dão mensagem clara', async () => {
     await expect(X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'a.pdf', dados: Buffer.from('%PDF-1') })).rejects.toThrow(/PDF/);
@@ -91,7 +98,7 @@ describe('PDF na importação', () => {
     const id = await X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'extrato.pdf', dados: pdf });
     const p = await X.obterPrevia(ua, id);
     expect(p.resumo).toMatchObject({ registros: 4, entradas: 210000, saidas: -48990, aImportar: 4, conferenciaSaldo: { confere: true, saldoCalculado: 361010 } });
-    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 4, ignoradas: 0 });
+    expect(await X.confirmarImportacao(ua, id)).toEqual({ gravadas: 4, ignoradas: 0, outrosMeses: {} });
     // reenviar o mesmo PDF: sem ID de transação, vira "possível duplicada" (não entra sozinha)
     const id2 = await X.criarPrevia(ua, { empresaId: empA, contaId: contaA, competencia: C, nome: 'extrato.pdf', dados: pdf });
     expect((await X.obterPrevia(ua, id2)).resumo).toMatchObject({ duplicadasPossiveis: 4, aImportar: 0, arquivoRepetido: true });
