@@ -4,12 +4,13 @@ import { ExtratoIlegivel } from '../extrato-parser';
 import { ehPagSeguro, lerPagSeguro } from './pagseguro';
 import { ehStone, lerStone } from './stone';
 import { ehBtg, lerBtg } from './btg';
+import { ehBradescoNet, lerBradescoNet } from './bradesco-net';
 
 
 const cent = (v: number) => Math.round(v * 100);
 const iso = (d: string) => `${d.slice(6, 10)}-${d.slice(3, 5)}-${d.slice(0, 2)}`;
 
-type Lanc = { data: string; historico: string; complemento?: string; valor: number; tipo: 'C' | 'D' };
+type Lanc = { data: string; historico: string; complemento?: string; valor: number; tipo: 'C' | 'D'; documento?: string };
 type ExtLocal = {
   banco?: string; agencia?: string; conta?: string; saldoAnterior?: number | null; saldoFinal?: number | null; divergencias?: number; lancamentos: Lanc[]; totais?: unknown;
 };
@@ -46,6 +47,7 @@ export async function lerPdf(nome: string, buf: Buffer): Promise<Extrato> {
   if (ehPagSeguro(linhas)) ext = lerPagSeguro(linhas as string[] & { ys: number[] });
   else if (ehStone(linhas)) ext = lerStone(pags as Parameters<typeof lerStone>[0]);
   else if (ehBtg(linhas)) ext = lerBtg(linhas as string[] & { ys: number[] });
+  else if (ehBradescoNet(linhas)) ext = lerBradescoNet(linhas as string[] & { ys: number[] });
   else { try { ext = Local.lerExtrato({ linhas, nome }, Core); } catch { ext = null; } }
   if (ext?.semMovimento) throw new ExtratoIlegivel(`Extrato ${ext.banco ?? ''} sem nenhum movimento no período; não há o que importar.`.replace('  ', ' '));
   if (!ext?.lancamentos?.length || (ext as { generico?: boolean }).generico) {
@@ -70,7 +72,7 @@ export async function lerPdf(nome: string, buf: Buffer): Promise<Extrato> {
     if (!d || !valor) { erros.push({ linha: i + 1, motivo: !d ? 'data inválida' : 'valor inválido' }); return; }
     const desc = [l.historico, l.complemento].filter(Boolean).join(' - ').trim();
     if (!desc) { erros.push({ linha: i + 1, motivo: 'sem descrição' }); return; }
-    movimentos.push({ data: iso(d), descricao: desc, valor: l.tipo === 'D' ? -valor : valor, saldo: null, idExterno: null, documento: null });
+    movimentos.push({ data: iso(d), descricao: desc, valor: l.tipo === 'D' ? -valor : valor, saldo: null, idExterno: null, documento: l.documento ?? null });
   });
   if (!movimentos.length) throw new ExtratoIlegivel('Nenhuma movimentação válida encontrada no PDF.');
 
