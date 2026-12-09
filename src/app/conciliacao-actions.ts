@@ -4,6 +4,9 @@ import { exigirUsuario } from '@/lib/session';
 import { executar, mensagemDeErro } from '@/lib/actions-util';
 import { classificarEmLote, concluirConciliacao, confirmarLinhas, definirContaPlanoAtiva, devolverParaCorrecao, editarLinha, enviarParaConferencia, importarPlano, limparCorrecao, pedirCorrecao, reabrirConciliacao, reclassificarNaoRevisadas, salvarContaPlano, marcarSemNota, anexarComprovante, removerComprovante, criarParticipante, definirParticipante, excluirLinhas, informarSaldoAnterior, type Participante } from '@/lib/services/conciliacao';
 
+import { sugerirComIA, type ResultadoIA } from '@/lib/services/ia-conciliacao';
+import { perguntarAssistente } from '@/lib/services/assistente';
+
 type R = { ok: true } | { ok: false; erro: string };
 const rodar = async (fn: () => Promise<unknown>): Promise<R> => { try { await fn(); return { ok: true }; } catch (e) { return { ok: false, erro: mensagemDeErro(e) }; } };
 
@@ -13,6 +16,11 @@ export async function acaoConfirmarLinhas(ids: number[]): Promise<R> { const u =
 export async function acaoEditarLinha(id: number, d: { contaCodigo?: number | null; complemento?: string; observacao?: string; notaFiscal?: string; semNota?: boolean }): Promise<R> { const u = await exigirUsuario(); return rodar(() => editarLinha(u, id, d)); }
 export async function acaoExcluirLinhas(ids: number[]): Promise<R> { const u = await exigirUsuario(); return rodar(() => excluirLinhas(u, ids)); }
 export async function acaoSemNota(ids: number[]): Promise<R> { const u = await exigirUsuario(); return rodar(() => marcarSemNota(u, ids)); }
+/** Contvoo AI com o Claude: sugere a categoria dos lançamentos que o histórico e as regras não reconheceram (até 150 por chamada). */
+export async function acaoSugerirIA(empresaId: string, competencia: string): Promise<({ ok: true } & ResultadoIA) | { ok: false; erro: string }> {
+  const u = await exigirUsuario();
+  try { return { ok: true, ...(await sugerirComIA(u, empresaId, competencia)) }; } catch (e) { return { ok: false, erro: mensagemDeErro(e) }; }
+}
 
 /** Comprovante por lançamento (PDF ou foto). Devolve o comprovante criado para a tela mostrar sem recarregar. */
 export async function acaoAnexarComprovante(fd: FormData): Promise<{ ok: true; id: string; nome: string } | { ok: false; erro: string }> {
@@ -77,4 +85,10 @@ export async function acaoReclassificar(fd: FormData) {
   try { const n = await reclassificarNaoRevisadas(u, e); destino = `/admin/empresas/${e}/plano?ok=${encodeURIComponent(`${n} lançamento(s) não revisado(s) reclassificado(s) com o plano atual.`)}`; }
   catch (x) { destino = `/admin/empresas/${e}/plano?erro=${encodeURIComponent(mensagemDeErro(x))}`; }
   redirect(destino);
+}
+
+/** Chat do assistente do Contvoo AI (painel do cliente): só lê; devolve o texto da resposta. */
+export async function acaoPerguntarAssistente(empresaId: string, conversa: { role: 'user' | 'assistant'; content: string }[], competencia?: string): Promise<{ ok: true; texto: string } | { ok: false; erro: string }> {
+  const u = await exigirUsuario('cliente');
+  try { return { ok: true, ...(await perguntarAssistente(u, empresaId, conversa, competencia)) }; } catch (e) { return { ok: false, erro: mensagemDeErro(e) }; }
 }

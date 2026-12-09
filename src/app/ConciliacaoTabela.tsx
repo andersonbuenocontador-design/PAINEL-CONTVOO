@@ -5,8 +5,9 @@ import { MaisParticipante, type Participante } from './Participante';
 import { Fragment, useEffect, useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { acaoClassificarLote, acaoConfirmarLinhas, acaoEditarLinha, acaoLimparCorrecao, acaoPedirCorrecao, acaoSemNota, acaoDefinirParticipante, acaoExcluirLinhas } from './conciliacao-actions';
+import { AvisoIA, pendentesIA, useSugestoesIA } from './SugestoesIA';
 
-export type Linha = { id: number; data: string; descricao_original: string; valor: number; documento: string | null; banco: string; conta_bancaria_id: string; conta_codigo: number | null; conta_nome: string | null; classificacao: string | null; complemento: string | null; confianca: 'A' | 'M' | 'B'; motivo: string | null; observacao: string | null; origem: string; revisado: boolean; revisado_por: string | null; correcao_pedida: boolean; correcao_motivo: string | null; conta_grupo: string | null; nota_fiscal: string | null; sem_nota: boolean; chave?: string | null; comprovantes?: { id: string; nome: string }[]; participante_id?: string | null; participante_nome?: string | null };
+export type Linha = { id: number; data: string; descricao_original: string; valor: number; documento: string | null; banco: string; conta_bancaria_id: string; conta_codigo: number | null; conta_nome: string | null; classificacao: string | null; complemento: string | null; confianca: 'A' | 'M' | 'B'; motivo: string | null; observacao: string | null; origem: string; revisado: boolean; revisado_por: string | null; correcao_pedida: boolean; correcao_motivo: string | null; conta_grupo: string | null; nota_fiscal: string | null; sem_nota: boolean; chave?: string | null; comprovantes?: { id: string; nome: string }[]; participante_id?: string | null; participante_nome?: string | null; ia_ok?: boolean };
 export type ContaPlano = { codigo: number; classificacao: string; nome: string; grupo?: string | null; descricao?: string | null; tipo?: 'C' | 'D' | 'T' | 'CD' | null; participante?: 'cliente' | 'fornecedor' | null };
 /** Categorias agrupadas (sem código nem classificação); com o sentido do lançamento, mostra só as que servem para entrada ou saída. */
 function OpcoesCategorias({ plano, sentido }: { plano: ContaPlano[]; sentido?: 'C' | 'D' }) {
@@ -22,7 +23,7 @@ const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCa
 const confirmaExcluir = (n: number) => window.confirm(n > 1 ? `Excluir ${n} lançamentos da conciliação?\n\nEles somem desta competência e o saldo do extrato pode deixar de conferir.` : 'Excluir este lançamento da conciliação?\n\nEle some desta competência e o saldo do extrato pode deixar de conferir.');
 type Filtro = { conf: 'revisar' | 'B' | 'M' | 'A' | 'todas' | 'correcao' | 'nota' | 'participante'; tipo: 'todos' | 'C' | 'D'; banco: string; q: string };
 
-export function ConciliacaoTabela({ linhas, plano, bancos, admin, somenteLeitura, bancoInicial, empresaId, participantes = [] }: { linhas: Linha[]; plano: ContaPlano[]; bancos: { id: string; nome: string }[]; admin: boolean; somenteLeitura: boolean; bancoInicial?: string; empresaId: string; participantes?: Participante[] }) {
+export function ConciliacaoTabela({ linhas, plano, bancos, admin, somenteLeitura, bancoInicial, empresaId, participantes = [], ia = false, mes }: { linhas: Linha[]; plano: ContaPlano[]; bancos: { id: string; nome: string }[]; admin: boolean; somenteLeitura: boolean; bancoInicial?: string; empresaId: string; participantes?: Participante[]; ia?: boolean; mes?: string }) {
   const [lista, setLista] = useState(participantes);
   // novos cadastrados em outra tela (ex.: no Contvoo AI) chegam pelo servidor: junta com os desta tela
   useEffect(() => setLista((x) => [...participantes, ...x.filter((p) => !participantes.some((q) => q.id === p.id))]), [participantes]);
@@ -46,8 +47,10 @@ export function ConciliacaoTabela({ linhas, plano, bancos, admin, somenteLeitura
   const opcoesConta = <OpcoesCategorias plano={plano} />; const faltaNota = linhas.filter((l) => !l.nota_fiscal && !l.sem_nota).length; const nFaltaPart = linhas.filter(faltaPart).length;
   const chip = (val: Filtro['conf'], txt: string, cls: string) => <button key={val} className={`chip ${cls}`} aria-pressed={F.conf === val} onClick={() => setF({ ...F, conf: val })}>{txt}</button>;
   const lote = [...sel];
+  const iaS = useSugestoesIA(empresaId, mes ?? ''); const nIA = ia && pode && mes ? pendentesIA(linhas) : 0;
   return (<>
     {erro && <div className="aviso erro" role="alert">{erro}</div>}
+    <AvisoIA {...iaS} />
     <div className="painel" style={{ padding: 12 }}>
       <div className="linha-flex">
         {rs.correcoes > 0 && chip('correcao', `Correção pedida (${rs.correcoes})`, 'baixa')}{chip('revisar', `Para revisar (${rs.naoRev})`, 'baixa')}{chip('B', `Baixa (${rs.baixa})`, 'baixa')}{chip('M', `Média (${rs.media})`, 'media')}{chip('A', `Alta (${rs.alta})`, 'alta')}{chip('todas', `Todas (${rs.linhas})`, 'neutro')}{faltaNota > 0 && chip('nota', `Falta nota (${faltaNota})`, 'baixa')}{nFaltaPart > 0 && chip('participante', `Falta cliente/fornecedor (${nFaltaPart})`, 'baixa')}
@@ -55,7 +58,8 @@ export function ConciliacaoTabela({ linhas, plano, bancos, admin, somenteLeitura
         <select aria-label="Tipo" value={F.tipo} onChange={(e) => setF({ ...F, tipo: e.target.value as Filtro['tipo'] })} style={{ width: 'auto' }}><option value="todos">Recebimentos e pagamentos</option><option value="C">Só recebimentos (entradas)</option><option value="D">Só pagamentos (saídas)</option></select>
         <input type="search" placeholder="Buscar categoria, fornecedor, nota, valor…" aria-label="Buscar" value={F.q} onChange={(e) => setF({ ...F, q: e.target.value })} style={{ width: 'auto', minWidth: 220 }} />
       </div>
-      <div className="muted" style={{ fontSize: 13 }}>{vis.length} de {linhas.length} lançamentos{pend && ' · salvando…'}</div>
+      <div className="muted" style={{ fontSize: 13 }}>{vis.length} de {linhas.length} lançamentos{pend && ' · salvando…'}
+        {nIA > 0 && <> · <button className="btn link" disabled={iaS.rodando} onClick={() => void iaS.iniciar(nIA)} title="Pede à inteligência artificial (Claude) uma sugestão de categoria para os lançamentos que o sistema não reconheceu. Ninguém é confirmado sozinho.">Sugerir categorias com IA ({nIA})</button></>}</div>
     </div>
     {pode && sel.size > 0 && <div className="painel" style={{ padding: 12, position: 'sticky', top: 0, zIndex: 5 }}>
       <div className="linha-flex"><strong>{sel.size} selecionado(s)</strong>

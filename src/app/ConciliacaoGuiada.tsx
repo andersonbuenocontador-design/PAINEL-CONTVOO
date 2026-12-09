@@ -8,6 +8,7 @@ import { acaoClassificarLote, acaoConfirmarLinhas, acaoDefinirParticipante, acao
 import type { ContaPlano, Linha } from './ConciliacaoTabela';
 import { Comprovantes } from './Comprovantes';
 import { CampoParticipante, acharParticipante, type Participante } from './Participante';
+import { AvisoIA, pendentesIA, useSugestoesIA } from './SugestoesIA';
 
 const brl = (c: number) => (Math.abs(c) / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 // categorias mais comuns, para os botões de escolha rápida (completam o que o cliente já usou no mês)
@@ -16,10 +17,13 @@ const CONQUISTAS = [{ n: 5, t: 'Primeiros passos' }, { n: 20, t: 'Ritmo de organ
 type Etapa = 'categoria' | 'participante' | 'nota';
 type Feito = { id: number; antes: Pick<Linha, 'conta_codigo' | 'conta_nome' | 'conta_grupo' | 'revisado' | 'nota_fiscal' | 'sem_nota'> };
 
-export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, plano, mes, onVerTabela, onEnviar, podeEnviar, primeiroBanco }: { empresaId: string; participantes: Participante[]; linhas: Linha[]; plano: ContaPlano[]; mes: string; onVerTabela: () => void; onEnviar?: React.ReactNode; podeEnviar: boolean; primeiroBanco?: string }) {
+export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, plano, mes, onVerTabela, onEnviar, podeEnviar, primeiroBanco, ia = false }: { empresaId: string; participantes: Participante[]; linhas: Linha[]; plano: ContaPlano[]; mes: string; onVerTabela: () => void; onEnviar?: React.ReactNode; podeEnviar: boolean; primeiroBanco?: string; ia?: boolean }) {
   const router = useRouter();
   const [linhas, setLinhas] = useState(inicial);
   useEffect(() => setLinhas(inicial), [inicial]);
+  // Contvoo AI com o Claude: ao abrir, pede sugestão para o que o histórico e as regras não reconheceram (cada lançamento vai uma vez só)
+  const iaS = useSugestoesIA(empresaId, mes);
+  useEffect(() => { if (ia) void iaS.iniciar(pendentesIA(inicial)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const naoSei = plano.find((c) => c.nome === 'Não sei identificar');
   const precisaCategoria = (l: Linha) => !l.revisado || l.correcao_pedida;
   const precisaNota = (l: Linha) => !l.nota_fiscal && !l.sem_nota;
@@ -143,6 +147,7 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
     <div className="progresso" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Progresso da conciliação"><div style={{ width: `${pct}%` }} /></div>
     <div className="guiada-meta"><strong>{pct.toLocaleString('pt-BR')}% concluído</strong>{atual && <span className="muted">Próxima meta: mais {5 - (feitosSessao % 5)} movimentação(ões)</span>}
       {conquistas.map((c) => <span key={c} className="conquista">{c}</span>)}</div>
+    <AvisoIA {...iaS} />
     {aviso && <div className="aviso info guiada-aviso" role="status">{aviso}</div>}
     {erro && <div className="aviso erro" role="alert">{erro}</div>}
 
@@ -162,7 +167,7 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
       {etapa === 'categoria' ? (<>
         {atual.conta_codigo != null && !escolhendo && (<div className="sugestao">
           <span className="ai-robo sugestao-robo" aria-hidden="true"><RoboContvoo size={40} id="rc-sug" /></span>
-          <div><span className="muted">{atual.revisado ? 'Categoria escolhida' : 'Sugestão do Contvoo AI'}</span><strong>{atual.conta_nome}</strong>{atual.conta_grupo && <span className="muted">{atual.conta_grupo}</span>}
+          <div><span className="muted">{atual.revisado ? 'Categoria escolhida' : atual.origem === 'ia' ? 'Sugestão do Contvoo AI (inteligência artificial)' : 'Sugestão do Contvoo AI'}</span><strong>{atual.conta_nome}</strong>{atual.conta_grupo && <span className="muted">{atual.conta_grupo}</span>}
             {!atual.revisado && atual.motivo && <span className="muted motivo">{atual.motivo}</span>}</div>
           <div className="linha-flex"><button className="btn pri grande" disabled={salvando} onClick={() => void confirmar()} autoFocus>Confirmar <kbd>Enter</kbd></button>
             <button className="btn" onClick={() => setEscolhendo(true)}>Alterar <kbd>A</kbd></button></div></div>)}

@@ -205,3 +205,6 @@
 .conc .sugestao>div:first-of-type{display:grid;gap:2px;flex:1;min-width:200px}
 .conc .btn.btn-robo,.btn.btn-robo{background:linear-gradient(135deg,#2f6bff,#1f4fd6);border-color:#1f4fd6;color:#fff;box-shadow:0 4px 12px rgba(31,94,255,.28)}
 .conc .btn.btn-robo:hover,.btn.btn-robo:hover{background:linear-gradient(135deg,#2a5ff0,#1a44bd)}
+/* Contvoo AI com o Claude: indicador de que a IA está trabalhando (respeita "reduzir movimento") */
+.ia-girando{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:2px solid #9db8ff;border-top-color:#1f5eff;border-radius:50%;animation:ia-gira .9s linear infinite}
+@keyframes ia-gira{to{transform:rotate(360deg)}}

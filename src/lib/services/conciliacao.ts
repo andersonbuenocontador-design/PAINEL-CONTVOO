@@ -108,7 +108,8 @@ export async function classificarLinhasAutomatico(r: Runner, empresaId: string, 
       if (conta == null && usarGenerico) motivo = (motivo + 'Não reconheci este lançamento: escolha a categoria ou marque "Não sei identificar".').trim();
       else motivo += cl.m || cl.r || '';
     }
-    await r.query('UPDATE movimentacoes SET conta_codigo=$2,confianca=$3,motivo=$4,origem=$5 WHERE id=$1 AND NOT revisado', [l.id, conta, conf, motivo.trim() || null, origem]);
+    // regra que não achou nada não apaga a sugestão que a IA (Contvoo AI com o Claude) já deu
+    await r.query(`UPDATE movimentacoes SET conta_codigo=$2,confianca=$3,motivo=$4,origem=$5 WHERE id=$1 AND NOT revisado AND NOT (origem='ia' AND conta_codigo IS NOT NULL AND $2::int IS NULL)`, [l.id, conta, conf, motivo.trim() || null, origem]);
     const part = l.chave ? dicPart.get(`${l.chave}|${sentido}`) : undefined;
     if (part) await r.query('UPDATE movimentacoes SET participante_id=$2 WHERE id=$1 AND participante_id IS NULL', [l.id, part]);
   }
@@ -138,12 +139,14 @@ export type LinhaConciliacao = {
   correcao_pedida: boolean; correcao_motivo: string | null; conta_grupo: string | null; nota_fiscal: string | null; sem_nota: boolean; chave: string | null;
   participante_id: string | null; participante_nome: string | null;
   comprovantes: { id: string; nome: string }[];
+  /** a IA (Claude) já analisou este lançamento, com ou sem sugestão */
+  ia_ok: boolean;
 };
 export async function listarConciliacao(actor: Actor, empresaId: string, competencia: string): Promise<LinhaConciliacao[]> {
   const e = await obterEmpresa(actor, empresaId); competenciaSchema.parse(competencia);
   return (await query(
     `SELECT m.id,m.data::text data,m.descricao_original,m.valor_centavos::text valor,m.documento,cb.banco,cb.id conta_bancaria_id,m.conta_codigo,p.nome conta_nome,p.classificacao,
-            m.complemento,m.confianca,m.motivo,m.observacao,m.origem,m.revisado,u.nome revisado_por,m.correcao_pedida,m.correcao_motivo,p.grupo conta_grupo,m.nota_fiscal,m.sem_nota,m.chave_normalizada chave,m.participante_id,pa.nome participante_nome,
+            m.complemento,m.confianca,m.motivo,m.observacao,m.origem,m.revisado,u.nome revisado_por,m.correcao_pedida,m.correcao_motivo,p.grupo conta_grupo,m.nota_fiscal,m.sem_nota,m.chave_normalizada chave,m.participante_id,pa.nome participante_nome,m.ia_ok,
             COALESCE((SELECT json_agg(json_build_object('id',k.id,'nome',k.nome_original) ORDER BY k.enviado_em) FROM movimentacao_comprovantes k WHERE k.movimentacao_id=m.id AND k.removido_em IS NULL),'[]') comprovantes
        FROM movimentacoes m JOIN contas_bancarias cb ON cb.id=m.conta_id
        LEFT JOIN plano_contas p ON p.empresa_id=m.empresa_id AND p.codigo=m.conta_codigo LEFT JOIN usuarios u ON u.id=m.revisado_por
