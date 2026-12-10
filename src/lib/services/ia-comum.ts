@@ -38,3 +38,12 @@ export function traduzirErro(e: unknown): AppError {
   console.error('[contvoo ai]', e); return new AppError('Não foi possível pedir as sugestões ao Claude.');
 }
 
+
+/* ---------- custo aproximado ---------- */
+// preço por milhão de tokens (US$): entrada, saída, leitura de cache, escrita de cache (5 min)
+const PRECOS: Record<string, [number, number, number, number]> = { 'claude-opus-5-5': [4, 20, 0.2, 5] };
+/** Custo em US$ de um uso; null quando o modelo não tem preço cadastrado. */
+export function custoUsd(modeloUsado: string, entrada: number, saida: number, cacheLeitura: number, cacheEscrita: number): number | null {
+  const p = PRECOS[modeloUsado]; if (!p) return null;
+  return (entrada * p[0] + saida * p[1] + cacheLeitura * p[2] + cacheEscrita * p[3]) / 1e6;
+}

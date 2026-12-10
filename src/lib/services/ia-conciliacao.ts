@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { cliente, esforco, iaLigada, mascararDocumentos, modelo, traduzirErro } from './ia-comum';
+import { exigirIaDaEmpresa, usoPorEmpresa } from './ia-acesso';
 export { cliente, iaLigada, mascararDocumentos, modelo, traduzirErro, usarClienteIA, type ClienteIA } from './ia-comum';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { z } from 'zod';
@@ -173,6 +174,7 @@ export async function trabalhoPendenteIA(empresaId: string, competencia: string)
 export async function sugerirComIA(actor: Actor, empresaId: string, competencia: string): Promise<ResultadoIA> {
   const emp = await obterEmpresa(actor, empresaId); const comp = competenciaSchema.parse(competencia);
   if (!iaLigada()) throw new AppError('O Contvoo AI com o Claude não está ligado (falta a ANTHROPIC_API_KEY no Render).');
+  await exigirIaDaEmpresa(emp.id); // modulo vendido por empresa: so roda onde o escritorio ativou
   await exigirEditavel(actor, emp.id, comp);
   // 1º os documentos do mês (notas, recibos, faturas…): lidos uma vez cada; só depois os lançamentos, para poderem usar as notas
   const leitura = await lerDocumentosDoMes(emp.id, comp, emp.cnpj);
@@ -249,19 +251,11 @@ export async function sugerirComIA(actor: Actor, empresaId: string, competencia:
 }
 
 /* ---------- uso no mês (tela do escritório) ---------- */
-// preço por milhão de tokens (US$): entrada, saída, leitura de cache, escrita de cache (5 min)
-const PRECOS: Record<string, [number, number, number, number]> = { 'claude-opus-5-5': [4, 20, 0.2, 5] };
+/** Total do mês de tudo que usou IA (conciliação, leitura de documentos e assistente) e quantas empresas têm o módulo ativo. */
 export async function usoIAdoMes(actor: Actor, competenciaDoUso: string) {
   exigirAdmin(actor); const comp = competenciaSchema.parse(competenciaDoUso);
-  const rows = (await query(
-    `SELECT modelo, sum(linhas)::int linhas, sum(sugeridas)::int sugeridas, sum(entrada)::bigint entrada, sum(saida)::bigint saida, sum(cache_leitura)::bigint cl, sum(cache_escrita)::bigint ce
-       FROM ia_uso WHERE to_char(criado_em AT TIME ZONE 'America/Sao_Paulo','YYYY-MM')=$1 GROUP BY modelo`, [comp])).rows;
-  let custo: number | null = 0; let linhas = 0, sugeridas = 0;
-  for (const r of rows) {
-    linhas += r.linhas; sugeridas += r.sugeridas;
-    const p = PRECOS[r.modelo];
-    if (!p || custo == null) { custo = null; continue; }
-    custo += (Number(r.entrada) * p[0] + Number(r.saida) * p[1] + Number(r.cl) * p[2] + Number(r.ce) * p[3]) / 1e6;
-  }
-  return { ligada: iaLigada(), modelo: modelo(), linhas, sugeridas, custoUsd: custo };
+  let linhas = 0, sugeridas = 0, documentos = 0, perguntas = 0; let custo: number | null = 0;
+  for (const u of (await usoPorEmpresa(comp)).values()) { linhas += u.linhas; sugeridas += u.sugeridas; documentos += u.documentos; perguntas += u.perguntas; custo = custo == null || u.custoUsd == null ? null : custo + u.custoUsd; }
+  const emp = (await query(`SELECT count(*) FILTER (WHERE ia_ativa)::int ativas, count(*)::int total FROM empresas WHERE situacao='ativa'`)).rows[0];
+  return { ligada: iaLigada(), modelo: modelo(), linhas, sugeridas, documentos, perguntas, custoUsd: custo, empresasAtivas: emp.ativas as number, empresasTotal: emp.total as number };
 }

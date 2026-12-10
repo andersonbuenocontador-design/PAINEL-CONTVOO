@@ -24,6 +24,7 @@ beforeEach(async () => {
   ua = { id: await criarUsuario(admin, { nome: 'Cliente A', email: 'a@a.com', papel: 'cliente', senhaTemporaria: 'SenhaTemp#12345', empresaIds: [empA] }), papel: 'cliente' };
   ub = { id: await criarUsuario(admin, { nome: 'Cliente B', email: 'b@b.com', papel: 'cliente', senhaTemporaria: 'SenhaTemp#12345', empresaIds: [empB] }), papel: 'cliente' };
   await query(`INSERT INTO exigencias(empresa_id,nome,categoria,formatos,obrigatorio,frequencia,ativo) VALUES ($1,'Extrato Banrisul','Extrato','{pdf}',true,'mensal',true), ($1,'Folha de pagamento','Folha','{pdf}',true,'mensal',true)`, [empA]);
+  await query('UPDATE empresas SET ia_ativa=true'); // modulo vendido por empresa: nos testes ja vem ativo
   pedidos = []; responder = () => resp('Olá!'); usarClienteIA(falso);
 });
 afterEach(() => usarClienteIA(null));

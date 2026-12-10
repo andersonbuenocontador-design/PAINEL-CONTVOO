@@ -6,6 +6,7 @@ import { AULAS } from '../ajuda';
 import { competenciaSchema, situacaoCompetencia } from './documentos';
 import { resumoCliente } from './hub';
 import { cliente, iaLigada, mascararDocumentos, modelo, traduzirErro } from './ia-conciliacao';
+import { exigirIaDaEmpresa } from './ia-acesso';
 
 /* ================= Assistente do Contvoo AI no painel do cliente =================
    Chat que tira dúvidas de quem usa o painel (como enviar documento, extrato, conciliação, prazos) e diz o que falta no mês.
@@ -73,6 +74,7 @@ export async function perguntarAssistente(actor: Actor, empresaId: string, conve
   if (!parsed.success) throw new AppError(parsed.error.issues[0]?.message ?? 'Mensagem inválida.');
   const comp = competenciaSchema.parse(competencia && /^\d{4}-(0[1-9]|1[0-2])$/.test(competencia) ? competencia : new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7));
   const dados = await situacao(actor, empresaId, comp); // também confere que a empresa é do cliente
+  await exigirIaDaEmpresa(empresaId); // modulo vendido por empresa
 
   const uso = (await query(`SELECT count(*) FILTER (WHERE criado_em > now() - interval '1 hour')::int hora, count(*)::int dia FROM assistente_uso WHERE usuario_id=$1 AND criado_em > now() - interval '1 day'`, [actor.id])).rows[0];
   if (uso.hora >= POR_HORA) throw new AppError('Você fez muitas perguntas na última hora. Tente de novo daqui a pouco ou fale com o escritório.');

@@ -172,6 +172,8 @@ async function lerUm(r: Reservado, fontes: Fontes, cnpjEmpresa: string | null): 
       messages: [{ role: 'user', content: pedido }],
     });
   } catch (e) { throw traduzirErro(e); }
+  await query(`INSERT INTO ia_uso(empresa_id,competencia,modelo,linhas,sugeridas,entrada,saida,cache_leitura,cache_escrita,origem) VALUES ($1,$2,$3,0,0,$4,$5,$6,$7,'documento')`,
+    [r.empresa_id, r.competencia, resp.model, resp.usage.input_tokens ?? 0, resp.usage.output_tokens ?? 0, resp.usage.cache_read_input_tokens ?? 0, resp.usage.cache_creation_input_tokens ?? 0]);
   if (resp.stop_reason === 'refusal') { await query(`UPDATE documentos_lidos SET status='ignorado', detalhe='A IA não leu este arquivo.', reservado_em=NULL WHERE id=$1`, [r.id]); return 'ignorado'; }
   if (resp.stop_reason === 'max_tokens' || !resp.parsed_output) throw new AppError('O Claude não terminou a leitura do documento.');
   const lista = resp.parsed_output.documentos.slice(0, MAX_DOCS_POR_ARQUIVO);

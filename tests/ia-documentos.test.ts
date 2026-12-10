@@ -44,6 +44,7 @@ beforeEach(async () => {
   ua = { id: await criarUsuario(admin, { nome: 'Cliente A', email: 'a@a.com', papel: 'cliente', senhaTemporaria: 'SenhaTemp#12345', empresaIds: [empA] }), papel: 'cliente' };
   contaA = await X.criarConta(admin, empA, { banco: 'Banrisul', conta: '123-4' });
   await K.garantirPlanoGenerico({ query } as never, empA);
+  await query('UPDATE empresas SET ia_ativa=true'); // modulo vendido por empresa: nos testes ja vem ativo
   pedidos = []; doc = () => leitura([nota()]); linhas = (_, t) => respostaLinhas(itensPadrao(t)); usarClienteIA(falso);
 });
 afterEach(() => { usarClienteIA(null); vi.restoreAllMocks(); });
