@@ -14,6 +14,7 @@ import { query } from '@/lib/db';
 import { bancosConciliacao, conferenciaSaldos, listarConciliacao, listarParticipantes, listarPlano, obterConciliacao, participanteExigido, resumoLinhas } from '@/lib/services/conciliacao';
 import { ConciliacaoCliente } from './ConciliacaoCliente';
 import { iaLigada } from '@/lib/services/ia-conciliacao';
+import { contarDocumentosPendentes } from '@/lib/services/ia-documentos';
 import { ExcluirExtrato } from './ExcluirExtrato';
 import './conciliacao.css';
 import { AppError } from '@/lib/errors';
@@ -35,6 +36,7 @@ export async function ExtratosPagina({ u, empresaId, comp, sp, base, voltar }: {
   const [contasTodas, linhas, plano, bancosImp, imps, conc, saldos, participantes] = await Promise.all([
     listarContas(u, empresaId), listarConciliacao(u, empresaId, comp), listarPlano(u, empresaId), bancosConciliacao(u, empresaId, comp), listarImportacoes(u, empresaId, comp), obterConciliacao(u, empresaId, comp), conferenciaSaldos(u, empresaId, comp), listarParticipantes(u, empresaId),
   ]);
+  const docsIA = iaLigada() ? await contarDocumentosPendentes(empresaId, comp).catch(() => 0) : 0; // documentos que a IA ainda vai ler
   const status = conc.status; const admin = u.papel === 'admin'; const somenteLeitura = !admin && (status === 'enviada' || status === 'concluida');
   const ROT = { revisao: 'Em revisão', enviada: 'Enviada ao escritório', devolvida: 'Devolvida para correção', concluida: 'Concluída' } as const;
   const nCorrecoes = linhas.filter((l) => l.correcao_pedida).length; const semConta = linhas.filter((l) => l.conta_codigo == null).length;
@@ -73,7 +75,7 @@ export async function ExtratosPagina({ u, empresaId, comp, sp, base, voltar }: {
       {status === 'devolvida' && <div className="aviso erro" role="alert"><strong>O escritório devolveu esta competência para correção.</strong>{conc.mensagem && <> Mensagem: {conc.mensagem}</>} {nCorrecoes > 0 ? `${nCorrecoes} movimentação(ões) estão marcadas com o que precisa ser ajustado (filtro "Correção pedida").` : ''} Depois de ajustar, envie de novo ao escritório.</div>}
       {status === 'enviada' && <div className="aviso info">{admin ? 'O cliente enviou esta competência para conferência. Marque as linhas que precisam de ajuste e devolva, ou aprove.' : 'Competência enviada ao escritório. Aguardando conferência; a edição fica bloqueada até a devolução ou conclusão.'}</div>}
       {status === 'concluida' && <div className="aviso info">Competência concluída pelo escritório.</div>}
-      {!admin && <ConciliacaoCliente ia={iaLigada()} key={sp.conta ?? 'todas'} empresaId={empresaId} participantes={participantes} linhas={linhas} plano={planoTela} bancos={bancosTela} somenteLeitura={somenteLeitura} bancoInicial={sp.conta && porConta.has(sp.conta) ? sp.conta : undefined} mes={comp}
+      {!admin && <ConciliacaoCliente ia={iaLigada()} docs={docsIA} key={sp.conta ?? 'todas'} empresaId={empresaId} participantes={participantes} linhas={linhas} plano={planoTela} bancos={bancosTela} somenteLeitura={somenteLeitura} bancoInicial={sp.conta && porConta.has(sp.conta) ? sp.conta : undefined} mes={comp}
             podeEnviar={status === 'revisao' || status === 'devolvida'} enviar={<form action={acaoEnviarConferencia}><input type="hidden" name="empresaId" value={empresaId} /><input type="hidden" name="competencia" value={comp} /><button className="btn pri">Concluir e enviar ao escritório</button></form>} />}
       <div className="painel"><h2>Conferência da competência</h2>
         <div className="kpis-conf">
@@ -123,7 +125,7 @@ export async function ExtratosPagina({ u, empresaId, comp, sp, base, voltar }: {
           <td>{i.status === 'previa' && <a href={`${base}/importacao/${i.id}`}>Abrir prévia</a>}</td></tr>))}</tbody></table></>}</details>}
 
       <div id="lancamentos" />
-      {admin && <ConciliacaoCliente admin ia={iaLigada()} key={sp.conta ?? 'todas'} empresaId={empresaId} participantes={participantes} linhas={linhas} plano={planoTela} bancos={bancosTela} somenteLeitura={false} semGuiada={status === 'concluida'} bancoInicial={sp.conta && porConta.has(sp.conta) ? sp.conta : undefined} mes={comp} podeEnviar={false} />}
+      {admin && <ConciliacaoCliente admin ia={iaLigada()} docs={docsIA} key={sp.conta ?? 'todas'} empresaId={empresaId} participantes={participantes} linhas={linhas} plano={planoTela} bancos={bancosTela} somenteLeitura={false} semGuiada={status === 'concluida'} bancoInicial={sp.conta && porConta.has(sp.conta) ? sp.conta : undefined} mes={comp} podeEnviar={false} />}
     </div></main></>);
 }
 

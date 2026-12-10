@@ -143,16 +143,19 @@ export type LinhaConciliacao = {
   ia_ok: boolean;
   /** o cliente/fornecedor deste lançamento é sugestão da IA (ainda não confirmada pelo cliente) */
   participante_ia: boolean;
+  /** a nota fiscal deste lançamento é sugestão da IA (veio de um documento lido) e `nota_origem` diz de qual arquivo */
+  nota_ia: boolean; nota_origem: string | null;
 };
 export async function listarConciliacao(actor: Actor, empresaId: string, competencia: string): Promise<LinhaConciliacao[]> {
   const e = await obterEmpresa(actor, empresaId); competenciaSchema.parse(competencia);
   return (await query(
     `SELECT m.id,m.data::text data,m.descricao_original,m.valor_centavos::text valor,m.documento,cb.banco,cb.id conta_bancaria_id,m.conta_codigo,p.nome conta_nome,p.classificacao,
-            m.complemento,m.confianca,m.motivo,m.observacao,m.origem,m.revisado,u.nome revisado_por,m.correcao_pedida,m.correcao_motivo,p.grupo conta_grupo,m.nota_fiscal,m.sem_nota,m.chave_normalizada chave,m.participante_id,pa.nome participante_nome,m.ia_ok,m.participante_ia,
+            m.complemento,m.confianca,m.motivo,m.observacao,m.origem,m.revisado,u.nome revisado_por,m.correcao_pedida,m.correcao_motivo,p.grupo conta_grupo,m.nota_fiscal,m.sem_nota,m.chave_normalizada chave,m.participante_id,pa.nome participante_nome,m.ia_ok,m.participante_ia,m.nota_ia,CASE WHEN dl.id IS NULL THEN NULL WHEN dl.entrada<>'' THEN da.nome_original || ' › ' || dl.entrada ELSE da.nome_original END nota_origem,
             COALESCE((SELECT json_agg(json_build_object('id',k.id,'nome',k.nome_original) ORDER BY k.enviado_em) FROM movimentacao_comprovantes k WHERE k.movimentacao_id=m.id AND k.removido_em IS NULL),'[]') comprovantes
        FROM movimentacoes m JOIN contas_bancarias cb ON cb.id=m.conta_id
        LEFT JOIN plano_contas p ON p.empresa_id=m.empresa_id AND p.codigo=m.conta_codigo LEFT JOIN usuarios u ON u.id=m.revisado_por
        LEFT JOIN participantes pa ON pa.id=m.participante_id
+       LEFT JOIN documentos_lidos dl ON dl.id=m.nota_documento_id LEFT JOIN documentos_avulsos da ON da.id=dl.avulso_id
       WHERE m.empresa_id=$1 AND m.competencia=$2 ORDER BY m.data, m.id`, [e.id, competencia])).rows.map((r) => ({ ...r, id: Number(r.id), valor: Number(r.valor) }));
 }
 export function resumoLinhas(ls: { confianca: string; revisado: boolean }[]) {
@@ -377,7 +380,7 @@ export async function editarLinha(actor: Actor, id: number, input: { contaCodigo
     await c.query('UPDATE movimentacoes SET complemento=$2, observacao=$3 WHERE id=$1', [id, d.complemento?.trim() || null, d.observacao?.trim() || null]);
     if (d.notaFiscal !== undefined || d.semNota !== undefined) {
       const nota = d.semNota ? null : d.notaFiscal || null; // número informado tira o "sem nota"; "sem nota" apaga o número
-      await c.query('UPDATE movimentacoes SET nota_fiscal=$2, sem_nota=$3 WHERE id=$1', [id, nota, !!d.semNota && !nota]);
+      await c.query('UPDATE movimentacoes SET nota_fiscal=$2, sem_nota=$3, nota_ia=false WHERE id=$1', [id, nota, !!d.semNota && !nota]);
     }
     if (actor.papel === 'cliente') await c.query('UPDATE movimentacoes SET correcao_pedida=false WHERE id=$1', [id]);
     await registrar(c, { usuarioId: actor.id, empresaId: l.empresaId, acao: 'conciliacao.editar', entidade: 'movimentacao', entidadeId: String(id) });
@@ -507,10 +510,17 @@ export async function garantirPlanoGenerico(r: Runner, empresaId?: string) {
 }
 
 /** Marca vários lançamentos como "sem nota" de uma vez (o número, se houver, é apagado). */
+/** Troca ou tira só o número da nota (usado ao corrigir a sugestão da IA); não confirma a categoria. `null` = deixa sem nota informada. */
+export async function definirNota(actor: Actor, id: number, notaIn: string | null) {
+  const nota = notaIn === null ? null : notaSchema.parse(notaIn) || null;
+  const [l] = await linhasAcessiveis(actor, [id], { paraEditar: true });
+  await query('UPDATE movimentacoes SET nota_fiscal=$2, sem_nota=false, nota_ia=false, nota_documento_id=NULL WHERE id=$1', [id, nota]);
+  await registrar({ query } as never, { usuarioId: actor.id, empresaId: l.empresaId, acao: 'conciliacao.nota', entidade: 'movimentacao', entidadeId: String(id), detalhes: { limpa: nota === null } });
+}
 export async function marcarSemNota(actor: Actor, idsIn: number[]) {
   const ls = await linhasAcessiveis(actor, idsIn, { paraEditar: true });
   await tx(async (c) => {
-    await c.query('UPDATE movimentacoes SET nota_fiscal=NULL, sem_nota=true WHERE id = ANY($1)', [ls.map((l) => l.id)]);
+    await c.query('UPDATE movimentacoes SET nota_fiscal=NULL, sem_nota=true, nota_ia=false, nota_documento_id=NULL WHERE id = ANY($1)', [ls.map((l) => l.id)]);
     for (const emp of new Set(ls.map((l) => l.empresaId))) await registrar(c, { usuarioId: actor.id, empresaId: emp, acao: 'conciliacao.sem_nota', entidade: 'movimentacao', detalhes: { linhas: ls.filter((l) => l.empresaId === emp).length } });
   });
   return ls.length;

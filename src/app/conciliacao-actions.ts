@@ -2,7 +2,7 @@
 import { redirect } from 'next/navigation';
 import { exigirUsuario } from '@/lib/session';
 import { executar, mensagemDeErro } from '@/lib/actions-util';
-import { classificarEmLote, concluirConciliacao, confirmarLinhas, definirContaPlanoAtiva, devolverParaCorrecao, editarLinha, enviarParaConferencia, importarPlano, limparCorrecao, pedirCorrecao, reabrirConciliacao, reclassificarNaoRevisadas, salvarContaPlano, marcarSemNota, anexarComprovante, removerComprovante, criarParticipante, definirParticipante, excluirLinhas, informarSaldoAnterior, type Participante } from '@/lib/services/conciliacao';
+import { definirNota, classificarEmLote, concluirConciliacao, confirmarLinhas, definirContaPlanoAtiva, devolverParaCorrecao, editarLinha, enviarParaConferencia, importarPlano, limparCorrecao, pedirCorrecao, reabrirConciliacao, reclassificarNaoRevisadas, salvarContaPlano, marcarSemNota, anexarComprovante, removerComprovante, criarParticipante, definirParticipante, excluirLinhas, informarSaldoAnterior, type Participante } from '@/lib/services/conciliacao';
 
 import { sugerirComIA, type ResultadoIA } from '@/lib/services/ia-conciliacao';
 import { perguntarAssistente } from '@/lib/services/assistente';
@@ -15,6 +15,8 @@ export async function acaoClassificarLote(ids: number[], contaCodigo: number): P
 export async function acaoConfirmarLinhas(ids: number[]): Promise<R> { const u = await exigirUsuario(); return rodar(() => confirmarLinhas(u, ids)); }
 export async function acaoEditarLinha(id: number, d: { contaCodigo?: number | null; complemento?: string; observacao?: string; notaFiscal?: string; semNota?: boolean }): Promise<R> { const u = await exigirUsuario(); return rodar(() => editarLinha(u, id, d)); }
 export async function acaoExcluirLinhas(ids: number[]): Promise<R> { const u = await exigirUsuario(); return rodar(() => excluirLinhas(u, ids)); }
+/** Troca ou tira só o número da nota de um lançamento (não confirma a categoria). */
+export async function acaoDefinirNota(id: number, nota: string | null): Promise<R> { const u = await exigirUsuario(); return rodar(() => definirNota(u, id, nota)); }
 export async function acaoSemNota(ids: number[]): Promise<R> { const u = await exigirUsuario(); return rodar(() => marcarSemNota(u, ids)); }
 /** Contvoo AI com o Claude: sugere a categoria dos lançamentos que o histórico e as regras não reconheceram (até 150 por chamada). */
 export async function acaoSugerirIA(empresaId: string, competencia: string): Promise<({ ok: true } & ResultadoIA) | { ok: false; erro: string }> {

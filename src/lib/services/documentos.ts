@@ -302,6 +302,9 @@ export async function removerAvulso(actor: Actor, id: string) {
   await tx(async (c) => {
     const r = await c.query('UPDATE documentos_avulsos SET removido_em=now() WHERE id=$1 AND removido_em IS NULL' + (actor.papel === 'cliente' ? ' AND visto_em IS NULL' : ''), [d.id]);
     if (!r.rowCount) throw new AppError('O escritório já abriu este arquivo. Para retirá-lo, fale com o escritório.');
+    // o que a IA leu deste arquivo sai junto (as notas já colocadas nos lançamentos ficam, sem a marca de sugestão)
+    await c.query('UPDATE movimentacoes SET nota_ia=false WHERE nota_documento_id IN (SELECT id FROM documentos_lidos WHERE avulso_id=$1)', [d.id]);
+    await c.query('DELETE FROM documentos_lidos WHERE avulso_id=$1', [d.id]);
     await registrar(c, { usuarioId: actor.id, empresaId: d.empresa_id, acao: 'avulso.remover', entidade: 'documento_avulso', entidadeId: d.id, detalhes: { nome: d.nome_original } });
   });
   await apagar(d.chave_storage);

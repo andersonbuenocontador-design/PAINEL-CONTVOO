@@ -33,7 +33,11 @@ export async function descartarVencidos(actor: Actor, confirmacao: string) {
   for (const r of [...arq, ...avu, ...inf]) await apagar(r.chave_storage);
   await tx(async (c) => {
     if (arq.length) await c.query('UPDATE arquivos SET descartado_em=now() WHERE id = ANY($1)', [arq.map((r) => r.id)]);
-    if (avu.length) await c.query('UPDATE documentos_avulsos SET descartado_em=now() WHERE id = ANY($1)', [avu.map((r) => r.id)]);
+    if (avu.length) {
+      await c.query('UPDATE documentos_avulsos SET descartado_em=now() WHERE id = ANY($1)', [avu.map((r) => r.id)]);
+      await c.query('UPDATE movimentacoes SET nota_ia=false WHERE nota_documento_id IN (SELECT id FROM documentos_lidos WHERE avulso_id = ANY($1))', [avu.map((r) => r.id)]);
+      await c.query('DELETE FROM documentos_lidos WHERE avulso_id = ANY($1)', [avu.map((r) => r.id)]); // o que a IA leu também é descartado
+    }
     if (inf.length) await c.query('UPDATE informe_versoes SET descartado_em=now() WHERE id = ANY($1)', [inf.map((r) => r.id)]);
     await registrar(c, { usuarioId: actor.id, acao: 'lgpd.descartar_vencidos', entidade: 'retencao', detalhes: { anos: n, documentos: arq.length + avu.length, informes: inf.length } });
   });

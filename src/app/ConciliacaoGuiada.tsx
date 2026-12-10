@@ -4,7 +4,7 @@
 import { RoboContvoo } from './RoboContvoo';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { acaoClassificarLote, acaoConfirmarLinhas, acaoDefinirParticipante, acaoEditarLinha, acaoSemNota } from './conciliacao-actions';
+import { acaoClassificarLote, acaoConfirmarLinhas, acaoDefinirNota, acaoDefinirParticipante, acaoEditarLinha, acaoSemNota } from './conciliacao-actions';
 import type { ContaPlano, Linha } from './ConciliacaoTabela';
 import { Comprovantes } from './Comprovantes';
 import { CampoParticipante, acharParticipante, type Participante } from './Participante';
@@ -17,13 +17,13 @@ const CONQUISTAS = [{ n: 5, t: 'Primeiros passos' }, { n: 20, t: 'Ritmo de organ
 type Etapa = 'categoria' | 'participante' | 'nota';
 type Feito = { id: number; antes: Pick<Linha, 'conta_codigo' | 'conta_nome' | 'conta_grupo' | 'revisado' | 'nota_fiscal' | 'sem_nota'> };
 
-export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, plano, mes, onVerTabela, onEnviar, podeEnviar, primeiroBanco, ia = false }: { empresaId: string; participantes: Participante[]; linhas: Linha[]; plano: ContaPlano[]; mes: string; onVerTabela: () => void; onEnviar?: React.ReactNode; podeEnviar: boolean; primeiroBanco?: string; ia?: boolean }) {
+export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, plano, mes, onVerTabela, onEnviar, podeEnviar, primeiroBanco, ia = false, docs = 0 }: { empresaId: string; participantes: Participante[]; linhas: Linha[]; plano: ContaPlano[]; mes: string; onVerTabela: () => void; onEnviar?: React.ReactNode; podeEnviar: boolean; primeiroBanco?: string; ia?: boolean; docs?: number }) {
   const router = useRouter();
   const [linhas, setLinhas] = useState(inicial);
   useEffect(() => setLinhas(inicial), [inicial]);
   // Contvoo AI com o Claude: ao abrir, pede sugestão para o que o histórico e as regras não reconheceram (cada lançamento vai uma vez só)
   const iaS = useSugestoesIA(empresaId, mes);
-  useEffect(() => { if (ia) void iaS.iniciar(pendentesIA(inicial)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ia) void iaS.iniciar(pendentesIA(inicial) + docs); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const naoSei = plano.find((c) => c.nome === 'Não sei identificar');
   const precisaCategoria = (l: Linha) => !l.revisado || l.correcao_pedida;
   const precisaNota = (l: Linha) => !l.nota_fiscal && !l.sem_nota;
@@ -33,7 +33,7 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
   const [lista, setLista] = useState(participantes); const nomes = useRef(new Map(participantes.map((p) => [p.id, p.nome])));
   // cadastros criados pela IA chegam pelo servidor: junta com os desta tela
   useEffect(() => { setLista((x) => [...participantes, ...x.filter((p) => !participantes.some((q) => q.id === p.id))]); for (const p of participantes) nomes.current.set(p.id, p.nome); }, [participantes]);
-  const [trocandoPart, setTrocandoPart] = useState(false); const [iguaisPart, setIguaisPart] = useState<number[]>([]); const [escolhaPart, setEscolhaPart] = useState<string | null>(null);
+  const [trocandoPart, setTrocandoPart] = useState(false); const [trocandoNota, setTrocandoNota] = useState(false); const [notaTroca, setNotaTroca] = useState(''); const [iguaisPart, setIguaisPart] = useState<number[]>([]); const [escolhaPart, setEscolhaPart] = useState<string | null>(null);
   // fila inteligente (fixada ao abrir, para os cartões não pularem): correção pedida → sugestões fáceis → sem sugestão → só falta a nota
   const [fila] = useState(() => {
     // extrato recém-anexado (primeiroBanco) vem antes dos demais
@@ -115,12 +115,16 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
   const tipoPart = atual ? exige(atual.conta_codigo) : null;
   // tipo do cliente/fornecedor ligado ao lançamento (mesmo quando a categoria não exige): entrada = cliente, saída = fornecedor
   const tipoLigado: 'cliente' | 'fornecedor' | null = atual ? (tipoPart ?? (atual.valor > 0 ? 'cliente' : 'fornecedor')) : null;
+  const trocarNota = async (n: string | null) => {
+    if (!atual) return; const v = n === null ? null : n.trim(); if (n !== null && !v) { setErro('Digite o número da nota.'); return; }
+    if (await salvar(() => acaoDefinirNota(atual.id, v))) { atualiza(atual.id, { nota_fiscal: v, sem_nota: false, nota_ia: false, nota_origem: null }); setTrocandoNota(false); setNotaTroca(''); }
+  };
   const trocarPart = async (id: string | null) => {
     if (!atual) return;
     if (await salvar(() => acaoDefinirParticipante([atual.id], id))) { atualiza(atual.id, { participante_id: id, participante_nome: id ? nomes.current.get(id) ?? null : null, participante_ia: false }); setTrocandoPart(false); }
   };
   const sugPart = atual && tipoPart ? acharParticipante(atual.descricao_original, lista, tipoPart) : undefined;
-  useEffect(() => { setEscolhaPart(null); setTrocandoPart(false); }, [atual?.id, etapa]);
+  useEffect(() => { setEscolhaPart(null); setTrocandoPart(false); setTrocandoNota(false); }, [atual?.id, etapa]);
   // atalhos de teclado
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -178,10 +182,13 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
           <span className="ai-robo sugestao-robo" aria-hidden="true"><RoboContvoo size={40} id="rc-sug" /></span>
           <div><span className="muted">{atual.revisado ? 'Categoria escolhida' : atual.origem === 'ia' ? 'Sugestão do Contvoo AI (inteligência artificial)' : 'Sugestão do Contvoo AI'}</span><strong>{atual.conta_nome}</strong>{atual.conta_grupo && <span className="muted">{atual.conta_grupo}</span>}
             {!atual.revisado && atual.motivo && <span className="muted motivo">{atual.motivo}</span>}
+            {atual.nota_fiscal && atual.nota_ia && !atual.revisado && <span className="muted motivo">Nota fiscal: <strong>{atual.nota_fiscal}</strong> (sugestão do Contvoo AI, de {atual.nota_origem ?? 'um documento enviado'})
+              <button type="button" className="btn link" onClick={() => setTrocandoNota((v) => !v)}>trocar</button><button type="button" className="btn link" disabled={salvando} onClick={() => void trocarNota(null)}>tirar</button></span>}
             {atual.participante_id && atual.participante_nome && tipoLigado && <span className="muted motivo">{tipoLigado === 'cliente' ? 'Cliente' : 'Fornecedor'}: <strong>{atual.participante_nome}</strong>{atual.participante_ia && !atual.revisado ? ' (sugestão do Contvoo AI)' : ''}
               <button type="button" className="btn link" onClick={() => setTrocandoPart((v) => !v)}>trocar</button><button type="button" className="btn link" disabled={salvando} onClick={() => void trocarPart(null)}>tirar</button></span>}</div>
           <div className="linha-flex"><button className="btn pri grande" disabled={salvando} onClick={() => void confirmar()} autoFocus>Confirmar <kbd>Enter</kbd></button>
             <button className="btn" onClick={() => setEscolhendo(true)}>Alterar <kbd>A</kbd></button></div></div>)}
+        {trocandoNota && <div className="linha-flex"><input type="text" className="nota-input" value={notaTroca} maxLength={60} placeholder="Número da nota certo" onChange={(e) => setNotaTroca(e.target.value)} autoFocus style={{ maxWidth: 240 }} /><button type="button" className="btn pri" disabled={salvando} onClick={() => void trocarNota(notaTroca)}>Salvar nota</button></div>}
         {trocandoPart && tipoLigado && <CampoParticipante key={`troca-${atual.id}`} empresaId={empresaId} tipo={tipoLigado} lista={lista} valor={null} descricao={atual.descricao_original}
           onCriado={(p) => { nomes.current.set(p.id, p.nome); setLista((x) => [...x, p]); }} onEscolher={(id) => { if (id) void trocarPart(id); }} />}
         {(atual.conta_codigo == null || escolhendo) && <p className="guiada-pergunta">{atual.valor > 0 ? 'De onde veio esse dinheiro?' : 'O que foi esse pagamento?'}</p>}
