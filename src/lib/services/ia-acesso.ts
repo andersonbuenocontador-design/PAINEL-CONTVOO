@@ -31,6 +31,8 @@ export async function definirIaEmpresas(actor: Actor, idsIn: string[], ativa: bo
     const r = await c.query(
       `UPDATE empresas SET ia_ativa=$2, ia_ativada_em=CASE WHEN $2 THEN now() ELSE ia_ativada_em END, atualizado_em=now() WHERE id = ANY($1) AND ia_ativa IS DISTINCT FROM $2 RETURNING id`, [ids, ativa]);
     for (const x of r.rows) await registrar(c, { usuarioId: actor.id, empresaId: x.id, acao: ativa ? 'ia.ativar' : 'ia.desativar', entidade: 'empresa', entidadeId: x.id });
+    // ativar atende o pedido de ativação que o cliente fez pela campanha
+    if (ativa) await c.query('UPDATE ia_interesse SET atendido_em=now(), atendido_por=$2 WHERE empresa_id = ANY($1) AND atendido_em IS NULL', [ids, actor.id]);
     return r.rowCount ?? 0;
   });
 }

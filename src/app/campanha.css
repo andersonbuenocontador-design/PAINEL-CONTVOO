@@ -1,0 +1,16 @@
+/* Campanha do Contvoo AI no painel do cliente */
+.camp-cartao{display:flex;gap:18px;align-items:flex-start;background:linear-gradient(120deg,#0b2a4a,#1f4fd6);color:#fff;border-radius:16px;padding:20px 22px;margin:14px 0;box-shadow:0 10px 30px rgba(11,42,74,.22)}
+.camp-cartao .ai-robo,.camp-faixa .ai-robo{display:inline-grid;place-items:center;border-radius:99px;background:#fff;flex:none}
+.camp-robo{width:84px;height:84px}
+.camp-corpo{display:grid;gap:8px;min-width:0}.camp-corpo h2{margin:0;font-size:1.25rem}.camp-corpo p{margin:0;line-height:1.5;opacity:.95}
+.camp-corpo ul{margin:0;padding-left:20px;display:grid;gap:4px;line-height:1.4}.camp-corpo small{opacity:.8;line-height:1.4}
+.camp-preco-linha{font-size:1.05rem}
+.camp-botoes{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:4px}
+.camp-btn{background:#fff;color:#0b2a4a;font-weight:700;border:0}.camp-btn:hover{background:#eef3fb}
+.camp-cartao .btn.link,.camp-agora{color:#fff;text-decoration:underline;background:none;border:0;cursor:pointer;font:inherit}
+.camp-ok{margin:0;font-weight:600}.camp-erro{display:block;color:#fecdca;font-size:.88rem;margin-top:4px}
+.camp-faixa{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#eef3ff;border:1px solid #c7d7ff;border-radius:12px;padding:10px 14px;margin:0 0 12px;color:#1d2433}
+.camp-faixa .ai-robo{width:44px;height:44px}.camp-faixa-txt{flex:1;min-width:220px;line-height:1.4}.camp-faixa-txt span{color:#475467}.camp-preco{color:#1f4fd6}
+.camp-faixa .btn.link{background:none;border:0;color:#1f4fd6;cursor:pointer;font:inherit;text-decoration:underline}
+.camp-faixa .camp-ok{color:#12805c}.camp-faixa .camp-erro{color:#b42318}
+@media (max-width:560px){.camp-cartao{flex-direction:column}.camp-robo{width:64px;height:64px}}

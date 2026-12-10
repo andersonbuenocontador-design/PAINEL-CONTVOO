@@ -4,6 +4,8 @@ import { exigirUsuario } from '@/lib/session';
 import { listarEmpresas } from '@/lib/services/empresas';
 import { resumoCliente, resumoFinanceiro } from '@/lib/services/hub';
 import { AppError } from '@/lib/errors';
+import { campanhaParaEmpresa } from '@/lib/services/ia-campanha';
+import { CampanhaIA } from '../../CampanhaIA';
 import { ArrowRight, Banknote, Building2, CircleHelp, FileText, Landmark, MessagesSquare } from 'lucide-react';
 import { Avisos, CompetenciaSeletor, ConviteAvaliacao, Topo, competenciaDe, saudacaoDoHorario } from '../../components';
 
@@ -14,6 +16,7 @@ export default async function ClienteHub({ params, searchParams }: { params: Pro
   const u = await exigirUsuario('cliente');
   const { empresaId } = await params; const sp = await searchParams; const comp = competenciaDe(sp.competencia); const c = `?competencia=${comp}`;
   let r, f; try { [r, f] = await Promise.all([resumoCliente(u, empresaId, comp), resumoFinanceiro(u, empresaId, comp)]); } catch (x) { if (x instanceof AppError) notFound(); throw x; }
+  const camp = await campanhaParaEmpresa(u, empresaId); // campanha do Contvoo AI (só para empresas sem o módulo)
   const varias = (await listarEmpresas(u)).length > 1; const [ano, mes] = comp.split('-'); const d = r.docs; const p = r.pendencias;
   const base = `/cliente/${empresaId}`;
   const dt = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', weekday: 'long', day: 'numeric', month: 'long' }); const hoje = dt.charAt(0).toUpperCase() + dt.slice(1);
@@ -73,6 +76,7 @@ export default async function ClienteHub({ params, searchParams }: { params: Pro
       <Link href="/ajuda" className="inicio-mini"><CircleHelp size={18} /><span><strong>Ajuda</strong><small>Vídeos e passo a passo</small></span></Link>
       {varias && <Link href="/cliente" className="inicio-mini"><Building2 size={18} /><span><strong>Minhas empresas</strong><small>Trocar de empresa</small></span></Link>}
     </section>
+    {camp && <CampanhaIA empresaId={empresaId} campanha={camp} variante="cartao" origem="painel" />}
     <ConviteAvaliacao />
   </main></>);
 }

@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { exigirUsuario } from '@/lib/session';
 import { resumoEscritorio } from '@/lib/services/hub';
+import { contarInteressesPendentes } from '@/lib/services/ia-campanha';
 import { digisacPronto } from '@/lib/services/digisac';
 import { resumoSolicitacao } from '@/lib/services/gclick-solicitacao';
 import { CompetenciaSeletor, Topo, competenciaDe, saudacaoDoHorario } from '../components';
@@ -14,7 +15,7 @@ const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julh
 /** Tela inicial do escritório: o que pede atenção no alto, o trabalho do mês em cartões grandes e todos os cadastros e ajustes embaixo. */
 export default async function AdminHub({ searchParams }: { searchParams: Promise<{ competencia?: string }> }) {
   const u = await exigirUsuario('admin'); const comp = competenciaDe((await searchParams).competencia); const c = `?competencia=${comp}`;
-  const [r, zap, sol] = await Promise.all([resumoEscritorio(u, comp), digisacPronto(), resumoSolicitacao(comp)]); const [ano, mes] = comp.split('-');
+  const [r, zap, sol, pedidosIA] = await Promise.all([resumoEscritorio(u, comp), digisacPronto(), resumoSolicitacao(comp), contarInteressesPendentes()]); const [ano, mes] = comp.split('-');
   const nome = u.nome === 'Administrador' || u.nome.startsWith('Contvoo') ? 'Contvoo Contabilidade' : u.nome.split(' ')[0];
   const d = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', weekday: 'long', day: 'numeric', month: 'long' }); const hoje = d.charAt(0).toUpperCase() + d.slice(1);
   const pct = r.comDocs ? Math.round((r.enviaramTudo / r.comDocs) * 100) : 0;
@@ -78,7 +79,7 @@ export default async function AdminHub({ searchParams }: { searchParams: Promise
       <Link href="/admin/usuarios" className="inicio-mini"><KeyRound size={18} /><span><strong>Usuários</strong><small>{plural(r.usuarios, 'acesso ativo', 'acessos ativos')}</small></span></Link>
       <Link href="/admin/whatsapp" className="inicio-mini"><MessageCircle size={18} /><span><strong>WhatsApp (Digisac)</strong><small className={zap ? 'ok' : 'alerta'}>{zap ? 'Ligado' : 'Desligado: configurar'}{r.sem_whatsapp ? ` · ${r.sem_whatsapp} sem número` : ''}</small></span></Link>
       <Link href="/admin/gclick" className="inicio-mini"><RefreshCw size={18} /><span><strong>G-Click</strong><small>Acesso e importar clientes</small></span></Link>
-      <Link href="/admin/ia" className="inicio-mini"><Sparkles size={18} /><span><strong>Contvoo AI</strong><small>Ativar por empresa, uso e custo</small></span></Link>
+      <Link href="/admin/ia" className="inicio-mini"><Sparkles size={18} /><span><strong>Contvoo AI</strong>{pedidosIA > 0 ? <small className="alerta">{pedidosIA} pedido{pedidosIA > 1 ? 's' : ''} para ativar</small> : <small>Ativar por empresa, uso e custo</small>}</span></Link>
       <Link href="/ajuda" className="inicio-mini"><CircleHelp size={18} /><span><strong>Ajuda</strong><small>Vídeos, relatórios e LGPD</small></span></Link>
     </section>
   </main></>);

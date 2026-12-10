@@ -1,9 +1,12 @@
 import { exigirUsuario } from '@/lib/session';
 import { iaAtivaDaEmpresa } from '@/lib/services/ia-acesso';
+import { campanhaParaEmpresa } from '@/lib/services/ia-campanha';
 import { AssistenteContvoo } from '../../AssistenteContvoo';
 
-/** Todas as telas do cliente por empresa ganham o assistente (balão do robozinho no canto), quando o Contvoo AI está ativo para a empresa. */
+/** Telas do cliente por empresa: com o Contvoo AI ativo, o balão do robô abre o chat; sem o módulo, e com a campanha ligada, o robô apresenta o Contvoo AI. */
 export default async function ClienteEmpresaLayout({ children, params }: { children: React.ReactNode; params: Promise<{ empresaId: string }> }) {
-  await exigirUsuario('cliente'); const { empresaId } = await params;
-  return (<>{children}{(await iaAtivaDaEmpresa(empresaId)) && <AssistenteContvoo empresaId={empresaId} />}</>);
+  const u = await exigirUsuario('cliente'); const { empresaId } = await params;
+  if (await iaAtivaDaEmpresa(empresaId)) return (<>{children}<AssistenteContvoo empresaId={empresaId} /></>);
+  const camp = await campanhaParaEmpresa(u, empresaId);
+  return (<>{children}{camp && <AssistenteContvoo empresaId={empresaId} vitrine={camp} />}</>);
 }
