@@ -30,7 +30,10 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
   // pagamento a fornecedor / recebimento de cliente: pergunta QUEM (cadastro com o botão "+")
   const exige = (codigo: number | null | undefined) => plano.find((c) => c.codigo === codigo)?.participante ?? null;
   const precisaPart = (l: Linha) => !!exige(l.conta_codigo) && !l.participante_id;
-  const [lista, setLista] = useState(participantes); const nomes = useRef(new Map(participantes.map((p) => [p.id, p.nome]))); const [iguaisPart, setIguaisPart] = useState<number[]>([]); const [escolhaPart, setEscolhaPart] = useState<string | null>(null);
+  const [lista, setLista] = useState(participantes); const nomes = useRef(new Map(participantes.map((p) => [p.id, p.nome])));
+  // cadastros criados pela IA chegam pelo servidor: junta com os desta tela
+  useEffect(() => { setLista((x) => [...participantes, ...x.filter((p) => !participantes.some((q) => q.id === p.id))]); for (const p of participantes) nomes.current.set(p.id, p.nome); }, [participantes]);
+  const [trocandoPart, setTrocandoPart] = useState(false); const [iguaisPart, setIguaisPart] = useState<number[]>([]); const [escolhaPart, setEscolhaPart] = useState<string | null>(null);
   // fila inteligente (fixada ao abrir, para os cartões não pularem): correção pedida → sugestões fáceis → sem sugestão → só falta a nota
   const [fila] = useState(() => {
     // extrato recém-anexado (primeiroBanco) vem antes dos demais
@@ -110,8 +113,14 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
     .filter((c) => c.codigo !== atual?.conta_codigo && c.codigo !== naoSei?.codigo).slice(0, 6);
 
   const tipoPart = atual ? exige(atual.conta_codigo) : null;
+  // tipo do cliente/fornecedor ligado ao lançamento (mesmo quando a categoria não exige): entrada = cliente, saída = fornecedor
+  const tipoLigado: 'cliente' | 'fornecedor' | null = atual ? (tipoPart ?? (atual.valor > 0 ? 'cliente' : 'fornecedor')) : null;
+  const trocarPart = async (id: string | null) => {
+    if (!atual) return;
+    if (await salvar(() => acaoDefinirParticipante([atual.id], id))) { atualiza(atual.id, { participante_id: id, participante_nome: id ? nomes.current.get(id) ?? null : null, participante_ia: false }); setTrocandoPart(false); }
+  };
   const sugPart = atual && tipoPart ? acharParticipante(atual.descricao_original, lista, tipoPart) : undefined;
-  useEffect(() => { setEscolhaPart(null); }, [atual?.id, etapa]);
+  useEffect(() => { setEscolhaPart(null); setTrocandoPart(false); }, [atual?.id, etapa]);
   // atalhos de teclado
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -168,9 +177,13 @@ export function ConciliacaoGuiada({ empresaId, participantes, linhas: inicial, p
         {atual.conta_codigo != null && !escolhendo && (<div className="sugestao">
           <span className="ai-robo sugestao-robo" aria-hidden="true"><RoboContvoo size={40} id="rc-sug" /></span>
           <div><span className="muted">{atual.revisado ? 'Categoria escolhida' : atual.origem === 'ia' ? 'Sugestão do Contvoo AI (inteligência artificial)' : 'Sugestão do Contvoo AI'}</span><strong>{atual.conta_nome}</strong>{atual.conta_grupo && <span className="muted">{atual.conta_grupo}</span>}
-            {!atual.revisado && atual.motivo && <span className="muted motivo">{atual.motivo}</span>}</div>
+            {!atual.revisado && atual.motivo && <span className="muted motivo">{atual.motivo}</span>}
+            {atual.participante_id && atual.participante_nome && tipoLigado && <span className="muted motivo">{tipoLigado === 'cliente' ? 'Cliente' : 'Fornecedor'}: <strong>{atual.participante_nome}</strong>{atual.participante_ia && !atual.revisado ? ' (sugestão do Contvoo AI)' : ''}
+              <button type="button" className="btn link" onClick={() => setTrocandoPart((v) => !v)}>trocar</button><button type="button" className="btn link" disabled={salvando} onClick={() => void trocarPart(null)}>tirar</button></span>}</div>
           <div className="linha-flex"><button className="btn pri grande" disabled={salvando} onClick={() => void confirmar()} autoFocus>Confirmar <kbd>Enter</kbd></button>
             <button className="btn" onClick={() => setEscolhendo(true)}>Alterar <kbd>A</kbd></button></div></div>)}
+        {trocandoPart && tipoLigado && <CampoParticipante key={`troca-${atual.id}`} empresaId={empresaId} tipo={tipoLigado} lista={lista} valor={null} descricao={atual.descricao_original}
+          onCriado={(p) => { nomes.current.set(p.id, p.nome); setLista((x) => [...x, p]); }} onEscolher={(id) => { if (id) void trocarPart(id); }} />}
         {(atual.conta_codigo == null || escolhendo) && <p className="guiada-pergunta">{atual.valor > 0 ? 'De onde veio esse dinheiro?' : 'O que foi esse pagamento?'}</p>}
         <div className="rapidas">{rapidas.map((c, i) => <button key={c.codigo} className="btn rapida" disabled={salvando} onClick={() => void escolher(c)} title={c.descricao ?? undefined}><kbd>{i + 1}</kbd> {c.nome}</button>)}
           {naoSei && <button className="btn rapida nao-sei" disabled={salvando} onClick={() => void escolher(naoSei)} title="O escritório vai revisar este lançamento"><kbd>N</kbd> Não sei identificar</button>}</div>

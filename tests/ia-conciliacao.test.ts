@@ -4,7 +4,7 @@ import { criarEmpresa } from '../src/lib/services/empresas';
 import { criarUsuario } from '../src/lib/services/usuarios';
 import * as X from '../src/lib/services/extratos';
 import * as K from '../src/lib/services/conciliacao';
-import { iaLigada, mascararDocumentos, pendentesIA, sugerirComIA, usarClienteIA, usoIAdoMes, type ClienteIA } from '../src/lib/services/ia-conciliacao';
+import { acharCadastro, documentoDaDescricao, iaLigada, mascararDocumentos, nomeDeParticipante, pendentesIA, sugerirComIA, usarClienteIA, usoIAdoMes, type ClienteIA } from '../src/lib/services/ia-conciliacao';
 import { PLANO_GENERICO } from '../src/lib/plano-generico';
 import type { Actor } from '../src/lib/errors';
 
@@ -48,20 +48,22 @@ afterEach(() => { usarClienteIA(null); vi.restoreAllMocks(); });
 afterAll(() => getPool().end());
 
 describe('Contvoo AI com o Claude', () => {
-  it('só vai para o Claude o que o histórico e as regras não reconheceram; a sugestão vira "média", nunca "alta", e o cliente ainda confirma', async () => {
-    const ls = await importar(['01/10/2026;PIX RECEBIDO - MARIA SILVA;1500,00', '02/10/2026;ACERTO XPTO 8812;-230,00', '03/10/2026;TARIFA MANUTENCAO CONTA;-29,90']);
-    const reg = ls.filter((l) => l.conta_codigo != null).map((l) => l.id); const faltam = ls.filter((l) => l.conta_codigo == null);
-    expect(faltam.length).toBeGreaterThan(0); expect(reg.length).toBeGreaterThan(0); // as regras pegaram a tarifa; sobrou o resto
-    const alvo = faltam.find((l) => l.descricao_original.includes('XPTO'))!;
-    responder = (p) => msg(idsDoPedido(p).map((id) => ({ id, codigo: id === alvo.id ? cod('CMP003') : null, certeza: 'alta', motivo: 'Ferragens são material de uso e consumo.' })));
+  it('vai para o Claude o que não veio do histórico do cliente; categoria só é trocada quando as regras não acharam ou acharam com pouca certeza; a sugestão vira "média", nunca "alta"', async () => {
+    const ls = await importar(['01/10/2026;PIX RECEBIDO - MARIA SILVA;1500,00', '02/10/2026;ACERTO XPTO 8812;-230,00', '03/10/2026;TARIFA MANUTENCAO CONTA;-29,90', '04/10/2026;ACERTO LEMBRADO 31;-60,00']);
+    const por = (t: string) => ls.find((l) => l.descricao_original.includes(t))!;
+    expect(por('MARIA')).toMatchObject({ conta_codigo: cod('REC003'), confianca: 'B', origem: 'regra' }); // regra com pouca certeza
+    expect(por('TARIFA')).toMatchObject({ confianca: 'A', origem: 'regra' });                              // regra com certeza alta
+    await query(`UPDATE movimentacoes SET conta_codigo=$2, confianca='A', origem='historico' WHERE id=$1`, [por('LEMBRADO').id, cod('DES003')]); // veio do histórico do cliente
+    responder = (p) => msg(idsDoPedido(p).map((id) => ({ id, codigo: id === por('MARIA').id ? cod('REC002') : id === por('XPTO').id ? cod('CMP003') : cod('CMP003'), certeza: 'alta', motivo: 'Pista na descrição.', participante: null })));
     const r = await sugerirComIA(ua, empA, C);
-    expect(r).toMatchObject({ analisadas: faltam.length, sugeridas: 1, restantes: 0 });
-    expect(new Set(idsDoPedido(pedidos[0]))).toEqual(new Set(faltam.map((l) => l.id))); // as já classificadas por regra NÃO foram enviadas
-    const dep = await K.listarConciliacao(ua, empA, C); const l = dep.find((x) => x.id === alvo.id)!;
-    expect(l).toMatchObject({ conta_codigo: cod('CMP003'), origem: 'ia', confianca: 'M', revisado: false, ia_ok: true });
-    expect(l.motivo).toBe('IA: Ferragens são material de uso e consumo.');
-    expect(dep.filter((x) => x.id !== alvo.id && x.conta_codigo == null).every((x) => x.ia_ok)).toBe(true); // analisados sem sugestão não voltam
-    expect(await K.enviarParaConferencia(ua, empA, C).catch((e) => e.message)).toMatch(/.+/); // continua exigindo a confirmação (revisão) do cliente
+    expect(r).toMatchObject({ analisadas: 3, sugeridas: 2, vinculados: 0, restantes: 0 });
+    expect(new Set(idsDoPedido(pedidos[0]))).toEqual(new Set([por('MARIA').id, por('XPTO').id, por('TARIFA').id])); // o do histórico NÃO foi enviado
+    expect(String(pedidos[0].messages[0].content)).toContain('Recebimento de clientes (baixa)'); // o Claude vê a sugestão atual das regras
+    const dep = await K.listarConciliacao(ua, empA, C); const d = (t: string) => dep.find((l) => l.descricao_original.includes(t))!;
+    expect(d('MARIA')).toMatchObject({ conta_codigo: cod('REC002'), origem: 'ia', confianca: 'M', revisado: false, ia_ok: true, motivo: 'IA: Pista na descrição.' });
+    expect(d('XPTO')).toMatchObject({ conta_codigo: cod('CMP003'), origem: 'ia', confianca: 'M' });
+    expect(d('TARIFA')).toMatchObject({ conta_codigo: por('TARIFA').conta_codigo, origem: 'regra', confianca: 'A', ia_ok: true }); // a regra "alta" não foi trocada
+    expect(d('LEMBRADO')).toMatchObject({ conta_codigo: cod('DES003'), origem: 'historico', ia_ok: false });
     expect(await pendentesIA(empA, C)).toBe(0);
   });
 
@@ -185,5 +187,82 @@ describe('Contvoo AI com o Claude', () => {
     const gravado = (await query('SELECT * FROM ia_uso')).rows[0]; expect(Object.keys(gravado).join()).not.toMatch(/descricao|texto/); // sem o texto dos lançamentos
     await expect(usoIAdoMes(ua, mes)).rejects.toMatchObject({ code: 'proibido' });
     expect((await query(`SELECT count(*)::int n FROM auditoria WHERE acao='conciliacao.ia_sugerir'`)).rows[0].n).toBe(1);
+  });
+
+  it('cliente/fornecedor: acha o cadastro (por nome ou documento) ou cria; o CPF/CNPJ sai do extrato aqui e não vai ao Claude; transferência, nome da própria empresa e nomes genéricos não geram cadastro', async () => {
+    const posto = await K.criarParticipante(ua, empA, { tipo: 'fornecedor', nome: 'Auto Posto Ipiranga Ltda' });
+    const antigo = await K.criarParticipante(ua, empA, { tipo: 'fornecedor', nome: 'Distribuidora Antiga', documento: '11.444.777/0001-61' });
+    const ls = await importar([
+      '02/10/2026;ACERTO POSTO IPIRANGA CENTRO 77;-150,00',
+      '03/10/2026;ACERTO XYZ 11.444.777/0001-61 55;-300,00',
+      '04/10/2026;ACERTO MARIA 123.456.789-09 9;400,00',
+      '05/10/2026;ACERTO ENTRE CONTAS 11.222.333/0001-81 3;-100,00',
+      '06/10/2026;ACERTO MINHA EMPRESA 12;-20,00',
+      '07/10/2026;ACERTO PIX 14;-30,00',
+      '08/10/2026;ACERTO MECANICA DO ZE 88;-45,00',
+    ]);
+    const por = (t: string) => ls.find((l) => l.descricao_original.includes(t))!;
+    const item = (t: string, codigo: number | null, participante: string | null) => ({ id: por(t).id, codigo, certeza: 'media', motivo: 'ok', participante });
+    responder = () => msg([
+      item('POSTO', cod('TRA001'), 'Posto Ipiranga'),          // já existe "Auto Posto Ipiranga Ltda" → usa o cadastro
+      item('XYZ', cod('CMP003'), 'Nome qualquer da IA'),        // o documento acha o cadastro "Distribuidora Antiga"
+      item('MARIA', cod('REC003'), 'Maria Souza'),              // entrada → cliente, com o CPF da descrição
+      item('ENTRE CONTAS', cod('SOC006'), 'Empresa Teste'),     // transferência entre contas próprias → sem cadastro
+      item('MINHA EMPRESA', cod('CMP003'), 'Empresa A Ltda'),   // nome da própria empresa → sem cadastro
+      item('PIX 14', cod('CMP003'), 'PIX'),                     // nome genérico → sem cadastro
+      item('MECANICA', cod('CMP003'), 'Mecânica do Zé'),        // novo → cria fornecedor
+    ]);
+    const r = await sugerirComIA(ua, empA, C);
+    expect(r).toMatchObject({ analisadas: 7, vinculados: 4 });
+    const pedido = textoDoPedido(pedidos[0]); expect(pedido).not.toMatch(/11\.444\.777\/0001-61|123\.456\.789-09|11444777000161|12345678909/); // documentos não saíram do painel
+    const dep = await K.listarConciliacao(ua, empA, C); const d = (t: string) => dep.find((l) => l.descricao_original.includes(t))!;
+    expect(d('POSTO')).toMatchObject({ participante_id: posto.id, participante_ia: true, conta_codigo: cod('TRA001') });
+    expect(d('XYZ')).toMatchObject({ participante_id: antigo.id, participante_ia: true });
+    expect(d('MARIA').participante_nome).toBe('Maria Souza');
+    expect(d('MECANICA').participante_nome).toBe('Mecânica do Zé');
+    for (const t of ['ENTRE CONTAS', 'MINHA EMPRESA', 'PIX 14']) expect(d(t)).toMatchObject({ participante_id: null, participante_ia: false });
+    const todos = (await query(`SELECT tipo, nome, documento, criado_por, criado_por_ia FROM participantes WHERE empresa_id=$1 ORDER BY nome`, [empA])).rows;
+    expect(todos.map((x) => [x.tipo, x.nome, x.documento, x.criado_por_ia])).toEqual([
+      ['fornecedor', 'Auto Posto Ipiranga Ltda', null, false], ['fornecedor', 'Distribuidora Antiga', '11444777000161', false],
+      ['cliente', 'Maria Souza', '12345678909', true], ['fornecedor', 'Mecânica do Zé', null, true]]);
+    expect(todos.find((x) => x.nome === 'Maria Souza')!.criado_por).toBe(ua.id);
+    expect((await query(`SELECT count(*)::int n FROM auditoria WHERE acao='participante.criar' AND detalhes->>'ia'='true'`)).rows[0].n).toBe(2);
+    // o cliente decide: ao trocar na mão a marca da IA some; ao confirmar, o mês seguinte já lembra o fornecedor
+    await K.definirParticipante(ua, [d('MECANICA').id], posto.id);
+    expect((await K.listarConciliacao(ua, empA, C)).find((l) => l.id === d('MECANICA').id)).toMatchObject({ participante_id: posto.id, participante_ia: false });
+    await K.confirmarLinhas(ua, [d('MARIA').id]);
+    const dic = (await query(`SELECT participante_id FROM dicionario_classificacao WHERE empresa_id=$1 AND chave=$2`, [empA, d('MARIA').chave])).rows[0];
+    expect(dic.participante_id).toBe(d('MARIA').participante_id);
+  });
+
+  it('cliente/fornecedor: não cria cadastro quando o cliente já respondeu o lançamento enquanto o Claude pensava, nem de nome inválido', async () => {
+    const ls = await importar(['02/10/2026;ACERTO ALFA 1;-50,00', '03/10/2026;ACERTO BETA 2;-60,00', '04/10/2026;ACERTO GAMA 3;-70,00']);
+    const por = (t: string) => ls.find((l) => l.descricao_original.includes(t))!;
+    responder = () => msg([
+      { id: por('ALFA').id, codigo: cod('CMP003'), certeza: 'media', motivo: 'ok', participante: 'Fornecedor Alfa' },
+      { id: por('BETA').id, codigo: null, certeza: 'baixa', motivo: 'x', participante: 'Fulano [CPF]' },       // marcador no nome
+      { id: por('GAMA').id, codigo: null, certeza: 'baixa', motivo: 'x', participante: 'A'.repeat(130) },       // longo demais
+    ]);
+    const original = falso.beta.messages.parse;
+    falso.beta.messages.parse = (async (p: Pedido) => { await K.classificarEmLote(ua, [por('ALFA').id], cod('DES003')); return (original as any)(p); }) as never;
+    try { await sugerirComIA(ua, empA, C); } finally { falso.beta.messages.parse = original; }
+    expect((await query('SELECT count(*)::int n FROM participantes WHERE empresa_id=$1', [empA])).rows[0].n).toBe(0);
+    expect((await K.listarConciliacao(ua, empA, C)).every((l) => l.participante_id == null)).toBe(true);
+  });
+
+  it('documento e nome: leitura do CPF/CNPJ da descrição e limpeza do nome', () => {
+    expect(documentoDaDescricao('PIX 12.345.678/0001-96 X', '11.222.333/0001-81')).toBeNull();           // dígitos verificadores errados
+    expect(documentoDaDescricao('TED 11.444.777/0001-61 LOJA', '11.222.333/0001-81')).toBe('11444777000161');
+    expect(documentoDaDescricao('TED 11.222.333/0001-81 PROPRIA', '11.222.333/0001-81')).toBeNull();     // o da própria empresa não conta
+    expect(documentoDaDescricao('PIX JOAO CPF 12345678909', null)).toBe('12345678909');
+    expect(documentoDaDescricao('BOLETO 12345678909 NSU', null)).toBeNull();                              // 11 números soltos não são CPF
+    expect(documentoDaDescricao('PIX JOAO 123.456.789-00', null)).toBeNull();
+    expect(nomeDeParticipante('  Posto Ipiranga - ')).toBe('Posto Ipiranga');
+    for (const ruim of [null, '', 'A', 'PIX', 'Transferência', 'Fulano [CPF]', 'Loja 123456789']) expect(nomeDeParticipante(ruim)).toBeNull();
+    const lista = [{ id: '1', tipo: 'fornecedor' as const, nome: 'Auto Posto Ipiranga Ltda', documento: null }, { id: '2', tipo: 'cliente' as const, nome: 'Maria Silva', documento: '12345678909' }];
+    expect(acharCadastro(lista, 'fornecedor', 'Posto Ipiranga', null)?.id).toBe('1');
+    expect(acharCadastro(lista, 'cliente', 'Posto Ipiranga', null)).toBeUndefined();                      // tipo diferente
+    expect(acharCadastro(lista, 'cliente', 'Outra Pessoa', '12345678909')?.id).toBe('2');                 // pelo documento
+    expect(acharCadastro(lista, 'fornecedor', 'Posto', null)).toBeUndefined();                            // nome curto demais para "estar dentro"
   });
 });

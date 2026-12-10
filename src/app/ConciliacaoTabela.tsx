@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { acaoClassificarLote, acaoConfirmarLinhas, acaoEditarLinha, acaoLimparCorrecao, acaoPedirCorrecao, acaoSemNota, acaoDefinirParticipante, acaoExcluirLinhas } from './conciliacao-actions';
 import { AvisoIA, pendentesIA, useSugestoesIA } from './SugestoesIA';
 
-export type Linha = { id: number; data: string; descricao_original: string; valor: number; documento: string | null; banco: string; conta_bancaria_id: string; conta_codigo: number | null; conta_nome: string | null; classificacao: string | null; complemento: string | null; confianca: 'A' | 'M' | 'B'; motivo: string | null; observacao: string | null; origem: string; revisado: boolean; revisado_por: string | null; correcao_pedida: boolean; correcao_motivo: string | null; conta_grupo: string | null; nota_fiscal: string | null; sem_nota: boolean; chave?: string | null; comprovantes?: { id: string; nome: string }[]; participante_id?: string | null; participante_nome?: string | null; ia_ok?: boolean };
+export type Linha = { id: number; data: string; descricao_original: string; valor: number; documento: string | null; banco: string; conta_bancaria_id: string; conta_codigo: number | null; conta_nome: string | null; classificacao: string | null; complemento: string | null; confianca: 'A' | 'M' | 'B'; motivo: string | null; observacao: string | null; origem: string; revisado: boolean; revisado_por: string | null; correcao_pedida: boolean; correcao_motivo: string | null; conta_grupo: string | null; nota_fiscal: string | null; sem_nota: boolean; chave?: string | null; comprovantes?: { id: string; nome: string }[]; participante_id?: string | null; participante_nome?: string | null; ia_ok?: boolean; participante_ia?: boolean };
 export type ContaPlano = { codigo: number; classificacao: string; nome: string; grupo?: string | null; descricao?: string | null; tipo?: 'C' | 'D' | 'T' | 'CD' | null; participante?: 'cliente' | 'fornecedor' | null };
 /** Categorias agrupadas (sem código nem classificação); com o sentido do lançamento, mostra só as que servem para entrada ou saída. */
 function OpcoesCategorias({ plano, sentido }: { plano: ContaPlano[]; sentido?: 'C' | 'D' }) {
@@ -48,6 +48,8 @@ export function ConciliacaoTabela({ linhas, plano, bancos, admin, somenteLeitura
   const chip = (val: Filtro['conf'], txt: string, cls: string) => <button key={val} className={`chip ${cls}`} aria-pressed={F.conf === val} onClick={() => setF({ ...F, conf: val })}>{txt}</button>;
   const lote = [...sel];
   const iaS = useSugestoesIA(empresaId, mes ?? ''); const nIA = ia && pode && mes ? pendentesIA(linhas) : 0;
+  // o cliente (não o escritório) recebe as sugestões sozinho ao abrir a conciliação; ele continua conferindo e confirmando tudo
+  useEffect(() => { if (!admin && nIA > 0) void iaS.iniciar(nIA); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (<>
     {erro && <div className="aviso erro" role="alert">{erro}</div>}
     <AvisoIA {...iaS} />
@@ -82,7 +84,7 @@ export function ConciliacaoTabela({ linhas, plano, bancos, admin, somenteLeitura
           {pode ? <td onClick={(e) => e.stopPropagation()}><input type="checkbox" style={{ width: 'auto' }} aria-label="Selecionar lançamento" checked={sel.has(l.id)} onChange={(e) => { const n = new Set(sel); e.target.checked ? n.add(l.id) : n.delete(l.id); setSel(n); }} /></td> : null}
           <td className="num">{l.data.slice(8, 10)}/{l.data.slice(5, 7)}</td>
           <td className="conta">{l.conta_codigo != null ? <>{l.conta_grupo && <span className="cod">{l.conta_grupo} › </span>}{l.conta_nome}</> : <><span className="prefixo">REVISAR</span>{ent ? 'Entrada' : 'Saída'} sem categoria</>}
-            {l.participante_nome ? <div className="part-nome">{(exige(l) ?? (ent ? 'cliente' : 'fornecedor')) === 'cliente' ? 'Cliente' : 'Fornecedor'}: {l.participante_nome}</div>
+            {l.participante_nome ? <div className="part-nome">{(exige(l) ?? (ent ? 'cliente' : 'fornecedor')) === 'cliente' ? 'Cliente' : 'Fornecedor'}: {l.participante_nome}{l.participante_ia && !l.revisado && <span className="muted"> (sugestão do Contvoo AI)</span>}</div>
               : faltaPart(l) ? <div className="falta-nota">Falta {exige(l)}</div> : null}</td>
           <td className="comp">{(l.participante_nome || l.nota_fiscal ? complementoDe(l) : l.descricao_original).toUpperCase().slice(0, 140)}</td>
           <td className="r num">{ent ? num(l.valor) : ''}</td><td className="r num">{!ent ? num(l.valor) : ''}</td>

@@ -141,12 +141,14 @@ export type LinhaConciliacao = {
   comprovantes: { id: string; nome: string }[];
   /** a IA (Claude) já analisou este lançamento, com ou sem sugestão */
   ia_ok: boolean;
+  /** o cliente/fornecedor deste lançamento é sugestão da IA (ainda não confirmada pelo cliente) */
+  participante_ia: boolean;
 };
 export async function listarConciliacao(actor: Actor, empresaId: string, competencia: string): Promise<LinhaConciliacao[]> {
   const e = await obterEmpresa(actor, empresaId); competenciaSchema.parse(competencia);
   return (await query(
     `SELECT m.id,m.data::text data,m.descricao_original,m.valor_centavos::text valor,m.documento,cb.banco,cb.id conta_bancaria_id,m.conta_codigo,p.nome conta_nome,p.classificacao,
-            m.complemento,m.confianca,m.motivo,m.observacao,m.origem,m.revisado,u.nome revisado_por,m.correcao_pedida,m.correcao_motivo,p.grupo conta_grupo,m.nota_fiscal,m.sem_nota,m.chave_normalizada chave,m.participante_id,pa.nome participante_nome,m.ia_ok,
+            m.complemento,m.confianca,m.motivo,m.observacao,m.origem,m.revisado,u.nome revisado_por,m.correcao_pedida,m.correcao_motivo,p.grupo conta_grupo,m.nota_fiscal,m.sem_nota,m.chave_normalizada chave,m.participante_id,pa.nome participante_nome,m.ia_ok,m.participante_ia,
             COALESCE((SELECT json_agg(json_build_object('id',k.id,'nome',k.nome_original) ORDER BY k.enviado_em) FROM movimentacao_comprovantes k WHERE k.movimentacao_id=m.id AND k.removido_em IS NULL),'[]') comprovantes
        FROM movimentacoes m JOIN contas_bancarias cb ON cb.id=m.conta_id
        LEFT JOIN plano_contas p ON p.empresa_id=m.empresa_id AND p.codigo=m.conta_codigo LEFT JOIN usuarios u ON u.id=m.revisado_por
@@ -317,11 +319,16 @@ export async function listarConciliacoesEscritorio(actor: Actor, competencia: st
 const ids = z.array(z.number().int().positive()).min(1).max(5000);
 async function linhasAcessiveis(actor: Actor, idsIn: number[], opts: { paraEditar?: boolean } = {}) {
   const lista = ids.parse([...new Set(idsIn)]);
-  const { rows } = await query('SELECT id,empresa_id,competencia,valor_centavos::text valor,chave_normalizada chave,conta_codigo FROM movimentacoes WHERE id = ANY($1)', [lista]);
+  const { rows } = await query('SELECT id,empresa_id,competencia,valor_centavos::text valor,chave_normalizada chave,conta_codigo,participante_id FROM movimentacoes WHERE id = ANY($1)', [lista]);
   if (rows.length !== lista.length) throw new AppError('Movimentação não encontrada.', 'nao_encontrado');
   if (opts.paraEditar) for (const k of new Set(rows.map((r) => `${r.empresa_id}|${r.competencia}`))) { const [emp, comp] = k.split('|'); await obterEmpresa(actor, emp); await exigirEditavel(actor, emp, comp); }
   for (const emp of new Set(rows.map((r) => r.empresa_id as string))) await obterEmpresa(actor, emp); // mesma regra de acesso da empresa
-  return rows.map((r) => ({ id: Number(r.id), competencia: r.competencia as string, empresaId: r.empresa_id as string, valor: Number(r.valor), chave: r.chave as string, conta: r.conta_codigo as number | null }));
+  return rows.map((r) => ({ id: Number(r.id), competencia: r.competencia as string, empresaId: r.empresa_id as string, valor: Number(r.valor), chave: r.chave as string, conta: r.conta_codigo as number | null, participanteId: r.participante_id as string | null }));
+}
+/** O cliente/fornecedor da linha (inclusive o sugerido pela IA) vira lembrança: no mês seguinte a mesma descrição já vem com ele. */
+async function lembrarParticipante(c: Runner, empresaId: string, chave: string, valor: number, participanteId: string | null) {
+  if (!chave || !participanteId) return;
+  await c.query('UPDATE dicionario_classificacao SET participante_id=$4 WHERE empresa_id=$1 AND chave=$2 AND sentido=$3', [empresaId, chave, valor > 0 ? 'C' : 'D', participanteId]);
 }
 async function aprender(c: Runner, empresaId: string, chave: string, valor: number, conta: number) {
   if (!chave || conta === CODIGO_NAO_SEI) return; // "Não sei identificar" não vira regra para os próximos meses
@@ -339,6 +346,7 @@ export async function classificarEmLote(actor: Actor, idsIn: number[], contaCodi
     for (const l of ls) {
       await c.query(`UPDATE movimentacoes SET conta_codigo=$2,confianca='A',origem='manual',motivo=NULL,revisado=true,revisado_por=$3,revisado_em=now(),classificado_por=$3,classificado_em=now() WHERE id=$1`, [l.id, contaCodigo, actor.id]);
       await aprender(c, l.empresaId, l.chave, l.valor, contaCodigo);
+      await lembrarParticipante(c, l.empresaId, l.chave, l.valor, l.participanteId);
     }
     if (actor.papel === 'cliente') await c.query('UPDATE movimentacoes SET correcao_pedida=false WHERE id=ANY($1)', [ls.map((l) => l.id)]);
     await registrar(c, { usuarioId: actor.id, empresaId: ls[0].empresaId, acao: 'conciliacao.classificar', entidade: 'movimentacao', entidadeId: String(ls[0].id), detalhes: { linhas: ls.length, conta: contaCodigo } });
@@ -353,6 +361,7 @@ export async function confirmarLinhas(actor: Actor, idsIn: number[]) {
     for (const l of ls) {
       await c.query(`UPDATE movimentacoes SET confianca='A',revisado=true,revisado_por=$2,revisado_em=now() WHERE id=$1`, [l.id, actor.id]);
       await aprender(c, l.empresaId, l.chave, l.valor, l.conta!);
+      await lembrarParticipante(c, l.empresaId, l.chave, l.valor, l.participanteId);
     }
     if (actor.papel === 'cliente') await c.query('UPDATE movimentacoes SET correcao_pedida=false WHERE id=ANY($1)', [ls.map((l) => l.id)]);
     await registrar(c, { usuarioId: actor.id, empresaId: ls[0].empresaId, acao: 'conciliacao.confirmar', entidade: 'movimentacao', entidadeId: String(ls[0].id), detalhes: { linhas: ls.length } });
@@ -426,7 +435,7 @@ export async function definirParticipante(actor: Actor, idsIn: number[], partici
     if (!p || ls.some((l) => l.empresaId !== p.empresa_id)) throw new AppError('Cliente ou fornecedor não encontrado.', 'nao_encontrado');
   }
   await tx(async (c) => {
-    await c.query('UPDATE movimentacoes SET participante_id=$2 WHERE id=ANY($1)', [ls.map((l) => l.id), participanteId]);
+    await c.query('UPDATE movimentacoes SET participante_id=$2, participante_ia=false WHERE id=ANY($1)', [ls.map((l) => l.id), participanteId]);
     for (const l of ls) if (l.chave) await c.query('UPDATE dicionario_classificacao SET participante_id=$4 WHERE empresa_id=$1 AND chave=$2 AND sentido=$3', [l.empresaId, l.chave, l.valor > 0 ? 'C' : 'D', participanteId]);
     if (actor.papel === 'cliente') await c.query('UPDATE movimentacoes SET correcao_pedida=false WHERE id=ANY($1)', [ls.map((l) => l.id)]);
     await registrar(c, { usuarioId: actor.id, empresaId: ls[0].empresaId, acao: 'conciliacao.participante', entidade: 'movimentacao', entidadeId: String(ls[0].id), detalhes: { linhas: ls.length } });
