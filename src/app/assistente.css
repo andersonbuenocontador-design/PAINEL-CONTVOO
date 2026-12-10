@@ -1,5 +1,9 @@
 /* Assistente do Contvoo AI (chat do painel do cliente) */
-.ass-balao{position:fixed;right:18px;bottom:18px;z-index:40;display:inline-flex;align-items:center;gap:8px;padding:6px 16px 6px 8px;border:0;border-radius:99px;background:linear-gradient(135deg,#2f6bff,#1f4fd6);color:#fff;font:600 .95rem/1 inherit;cursor:pointer;box-shadow:0 8px 24px rgba(31,94,255,.38)}
+.ass-balao-caixa{position:fixed;right:18px;bottom:18px;z-index:40}
+.ass-balao-x{position:absolute;top:-8px;right:-6px;width:22px;height:22px;display:grid;place-items:center;padding:0;border:1px solid #cfd5df;border-radius:50%;background:#fff;color:#475467;font-size:15px;line-height:1;cursor:pointer;box-shadow:0 2px 6px rgba(16,24,40,.2)}.ass-balao-x:hover{background:#f2f4f7;color:#101828}.ass-balao-x:focus-visible{outline:3px solid #9db8ff;outline-offset:1px}
+.ass-mini{position:fixed;right:18px;bottom:18px;z-index:40;width:52px;height:52px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:linear-gradient(135deg,#2f6bff,#1f4fd6);cursor:pointer;box-shadow:0 6px 18px rgba(31,94,255,.38)}.ass-mini:hover{background:linear-gradient(135deg,#2a5ff0,#1a44bd)}.ass-mini:focus-visible{outline:3px solid #9db8ff;outline-offset:2px}.ass-mini .ai-robo{width:42px;height:42px}
+.ass-recolher{margin-left:auto}
+.ass-balao{position:relative;display:inline-flex;align-items:center;gap:8px;padding:6px 16px 6px 8px;border:0;border-radius:99px;background:linear-gradient(135deg,#2f6bff,#1f4fd6);color:#fff;font:600 .95rem/1 inherit;cursor:pointer;box-shadow:0 8px 24px rgba(31,94,255,.38)}
 .ass-balao:hover{background:linear-gradient(135deg,#2a5ff0,#1a44bd)}.ass-balao:focus-visible{outline:3px solid #9db8ff;outline-offset:2px}
 .ass-balao .ai-robo{width:40px;height:40px}
 .ass-janela{position:fixed;right:18px;bottom:18px;z-index:41;width:min(400px,calc(100vw - 24px));height:min(600px,calc(100vh - 36px));display:flex;flex-direction:column;background:var(--card,#fff);color:var(--tx,#1d2433);border:1px solid var(--bd,#e3e6ec);border-radius:18px;box-shadow:0 18px 50px rgba(11,42,74,.28);overflow:hidden}
@@ -16,6 +20,6 @@
 @keyframes ass-pula{0%,80%,100%{transform:translateY(0);opacity:.5}40%{transform:translateY(-4px);opacity:1}}
 .ass-janela form{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--bd,#e3e6ec);align-items:flex-end}.ass-janela textarea{flex:1;resize:none;font:inherit;padding:8px 10px;border-radius:10px;border:1px solid var(--bd,#cfd5df);background:var(--card,#fff);color:inherit}
 .ass-janela footer{display:flex;align-items:center;gap:8px;padding:0 12px 10px;font-size:.74rem;color:var(--mut,#667085)}
-@media (max-width:520px){.ass-janela{right:0;bottom:0;width:100vw;height:100dvh;border-radius:0}.ass-balao-txt{display:none}.ass-balao{padding:6px}}
+@media (max-width:520px){.ass-janela{right:0;bottom:0;width:100vw;height:100dvh;border-radius:0}.ass-balao-txt{display:none}.ass-balao{padding:6px}.ass-balao-caixa,.ass-mini{right:12px;bottom:12px}}
 @media (prefers-reduced-motion:reduce){.ass-digitando i{animation:none}}
-.ass-balao .ai-robo,.ass-janela>header .ai-robo{display:inline-grid;place-items:center;border-radius:99px;background:#fff;flex:none}
+.ass-balao .ai-robo,.ass-mini .ai-robo,.ass-janela>header .ai-robo{display:inline-grid;place-items:center;border-radius:99px;background:#fff;flex:none}

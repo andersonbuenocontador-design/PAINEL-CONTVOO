@@ -15,6 +15,10 @@ export function AssistenteContvoo({ empresaId }: { empresaId: string }) {
   const chave = `assistente-${empresaId}`;
   const [aberto, setAberto] = useState(false); const [msgs, setMsgs] = useState<Msg[]>([]); const [texto, setTexto] = useState('');
   const [enviando, setEnviando] = useState(false); const [erro, setErro] = useState<string | null>(null);
+  // recolhido: o balão vira só o ícone do robô no canto (a escolha fica guardada neste navegador)
+  const [mini, setMini] = useState(false);
+  useEffect(() => { try { setMini(localStorage.getItem('assistente-mini') === '1'); } catch { /* sem armazenamento */ } }, []);
+  const recolher = (v: boolean) => { setMini(v); try { localStorage.setItem('assistente-mini', v ? '1' : '0'); } catch { /* ignora */ } };
   const fim = useRef<HTMLDivElement>(null); const campo = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { try { const s = sessionStorage.getItem(chave); if (s) setMsgs(JSON.parse(s)); } catch { /* sem armazenamento */ } }, [chave]);
   useEffect(() => { try { sessionStorage.setItem(chave, JSON.stringify(msgs.slice(-24))); } catch { /* ignora */ } }, [msgs, chave]);
@@ -32,11 +36,17 @@ export function AssistenteContvoo({ empresaId }: { empresaId: string }) {
   const lista = [BOAS_VINDAS, ...msgs];
 
   return (<>
-    {!aberto && <button className="ass-balao" onClick={() => setAberto(true)} aria-label="Abrir o assistente Contvoo AI" title="Dúvidas? Pergunte ao Contvoo AI">
-      <span className="ai-robo" aria-hidden="true"><RoboContvoo size={34} id="rc-ass-balao" /></span><span className="ass-balao-txt">Pergunte ao Contvoo AI</span></button>}
+    {!aberto && (mini
+      ? <button className="ass-mini" onClick={() => setAberto(true)} aria-label="Abrir o assistente Contvoo AI" title="Dúvidas? Pergunte ao Contvoo AI">
+          <span className="ai-robo" aria-hidden="true"><RoboContvoo size={34} id="rc-ass-mini" /></span></button>
+      : <div className="ass-balao-caixa">
+          <button className="ass-balao" onClick={() => setAberto(true)} aria-label="Abrir o assistente Contvoo AI" title="Dúvidas? Pergunte ao Contvoo AI">
+            <span className="ai-robo" aria-hidden="true"><RoboContvoo size={34} id="rc-ass-balao" /></span><span className="ass-balao-txt">Pergunte ao Contvoo AI</span></button>
+          <button className="ass-balao-x" onClick={() => recolher(true)} aria-label="Esconder o assistente" title="Esconder (fica só o ícone do robô)">×</button>
+        </div>)}
     {aberto && <section className="ass-janela" role="dialog" aria-label="Assistente Contvoo AI">
       <header><span className="ai-robo" aria-hidden="true"><RoboContvoo size={30} id="rc-ass-topo" /></span><div><strong>Contvoo AI</strong><small>Assistente do painel · responde com inteligência artificial</small></div>
-        <button className="ass-x" onClick={() => setAberto(false)} aria-label="Fechar o assistente">×</button></header>
+        <button className="ass-x" onClick={() => setAberto(false)} aria-label="Fechar o assistente" title="Fechar (Esc)">×</button></header>
       <div className="ass-msgs" aria-live="polite">
         {lista.map((m, i) => <div key={i} className={`ass-msg ${m.role === 'user' ? 'eu' : 'ia'}`}>{m.content}</div>)}
         {!msgs.length && <div className="ass-sug">{SUGESTOES.map((s) => <button key={s} className="ass-chip" onClick={() => void enviar(s)}>{s}</button>)}</div>}
@@ -49,7 +59,8 @@ export function AssistenteContvoo({ empresaId }: { empresaId: string }) {
           onChange={(e) => setTexto(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void enviar(texto); } }} />
         <button className="btn pri" disabled={enviando || !texto.trim()}>Enviar</button>
       </form>
-      <footer>{msgs.length > 0 && <button className="btn link" onClick={() => { setMsgs([]); setErro(null); }}>Nova conversa</button>}<span>Não envie senhas. Dúvidas sobre impostos: fale com o escritório.</span></footer>
+      <footer>{msgs.length > 0 && <button className="btn link" onClick={() => { setMsgs([]); setErro(null); }}>Nova conversa</button>}<span>Não envie senhas. Dúvidas sobre impostos: fale com o escritório.</span>
+        <button className="btn link ass-recolher" onClick={() => { setAberto(false); recolher(true); }}>Esconder o robô</button></footer>
     </section>}
   </>);
 }
