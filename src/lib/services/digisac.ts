@@ -116,3 +116,81 @@ export async function enviarTesteDigisac(actor: Actor, numero: string) {
   await enviarWhatsappDigisac(numero, 'Teste do Painel Contvoo: a cobrança pelo WhatsApp (Digisac) está funcionando. ✅');
   await registrar({ query } as never, { usuarioId: actor.id, acao: 'digisac.teste', entidade: 'configuracao' });
 }
+
+/* ---------- leitura das conversas (Chat Bot do escritório): só GET, nunca envia nada ----------
+   O Digisac NÃO filtra por texto (o texto fica cifrado lá: até "igual a" devolve 0). Então a busca por palavra baixa as mensagens do período
+   (100 por página, algumas em paralelo) e filtra aqui. Sempre diz quantas varreu e até que data chegou. */
+export type ContatoDigisac = { id: string; nome: string; ultimaMensagem: string | null };
+export type MensagemDigisac = { contatoId: string; quando: string; doEscritorio: boolean; robo: boolean; tipo: string; texto: string; arquivo: string | null };
+export type FiltroMensagens = { desde?: string; ate?: string; contatoId?: string; quem?: 'cliente' | 'todos'; soTexto?: boolean };
+export type ResultadoMensagens = { mensagens: MensagemDigisac[]; total: number; varridas: number; completa: boolean; maisAntiga: string | null };
+
+/** Pronto para LER conversas (basta endereço e chave; a conexão escolhida só é preciso para enviar). */
+export async function digisacLeituraPronta() { return !!(await lerConfig()); }
+async function configLeitura() { const c = await lerConfig(); if (!c) throw new AppError('O Digisac ainda não foi configurado. Salve o endereço e a chave na tela WhatsApp (Digisac).'); return c; }
+const escaparLike = (v: string) => v.replace(/[\\%_]/g, (m) => `\\${m}`);
+/** Dia (AAAA-MM-DD, horário de Brasília) para o filtro do Digisac. */
+const diaIso = (d: string, fim: boolean) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T${fim ? '23:59:59.999' : '00:00:00.000'}-03:00` : null);
+const listaDe = <T,>(j: unknown): T[] => (Array.isArray(j) ? j : ((j as { data?: T[] } | null)?.data ?? [])) as T[];
+/** Minúsculas e sem acento, para comparar palavras. */
+export const normalizar = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const paraMensagem = (m: Record<string, unknown>): MensagemDigisac => {
+  const d = (m.data && typeof m.data === 'object' ? m.data : {}) as Record<string, unknown>;
+  const arq = d.filename ?? d.fileName ?? d.name;
+  return { contatoId: String(m.contactId ?? ''), quando: String(m.createdAt ?? m.timestamp ?? ''), doEscritorio: !!m.isFromMe, robo: !!m.isFromBot, tipo: String(m.type ?? ''),
+    texto: typeof m.text === 'string' ? m.text : '', arquivo: typeof arq === 'string' && arq ? arq : null };
+};
+const filtroServidor = (f: FiltroMensagens) => {
+  const w: Record<string, unknown> = {};
+  if (f.contatoId) w.contactId = f.contatoId;
+  if (f.quem === 'cliente') { w.isFromMe = false; w.isFromBot = false; }
+  if (f.soTexto) w.type = 'chat';
+  const de = f.desde ? diaIso(f.desde, false) : null, ate = f.ate ? diaIso(f.ate, true) : null;
+  if (de || ate) w.createdAt = { ...(de ? { $gte: de } : {}), ...(ate ? { $lte: ate } : {}) };
+  return w;
+};
+
+/** Contatos pelo nome (ou parte do número), os de conversa mais recente primeiro. */
+export async function buscarContatosDigisac(termo: string, limite = 15): Promise<ContatoDigisac[]> {
+  const c = await configLeitura(); const t = termo.trim().slice(0, 80); if (t.length < 2) return [];
+  const digitos = t.replace(/\D/g, '');
+  const ou: unknown[] = [{ name: { $iLike: `%${escaparLike(t)}%` } }, { internalName: { $iLike: `%${escaparLike(t)}%` } }];
+  if (digitos.length >= 8) ou.push({ 'data.number': { $iLike: `%${digitos}%` } });
+  const q = JSON.stringify({ where: { $or: ou, isGroup: false }, order: [['lastMessageAt', 'DESC']], perPage: Math.min(limite, 30), page: 1 });
+  const j = await chamar(c, 'GET', `/contacts?query=${encodeURIComponent(q)}`);
+  return listaDe<Record<string, unknown>>(j).filter((x) => x.id).map((x) => ({ id: String(x.id), nome: String(x.internalName || x.name || '').trim() || '(sem nome)', ultimaMensagem: typeof x.lastMessageAt === 'string' ? x.lastMessageAt : null }));
+}
+/** Nomes dos contatos com estes ids. */
+export async function nomesDeContatos(ids: string[]): Promise<Map<string, string>> {
+  const c = await configLeitura(); const m = new Map<string, string>(); const unicos = [...new Set(ids)].filter((i) => /^[0-9a-f-]{36}$/i.test(i)).slice(0, 100);
+  if (!unicos.length) return m;
+  const q = JSON.stringify({ where: { id: { $in: unicos } }, perPage: 100, page: 1 });
+  for (const x of listaDe<Record<string, unknown>>(await chamar(c, 'GET', `/contacts?query=${encodeURIComponent(q)}`))) m.set(String(x.id), String(x.internalName || x.name || '').trim() || '(sem nome)');
+  return m;
+}
+
+const POR_PAGINA = 100, EM_PARALELO = 5, PAGINAS_MAX_BUSCA = 60, PRAZO_MS = 40_000;
+/** Mensagens do filtro, mais recentes primeiro nas páginas, devolvidas da mais antiga para a mais nova. Sem `palavras`: as `limite` mais recentes (até 400).
+ *  Com `palavras` (basta uma delas, sem diferenciar maiúscula nem acento): varre até 6.000 mensagens do período, para na `limite` de achados e avisa se não chegou ao fim. */
+export async function lerMensagensDigisac(f: FiltroMensagens, o: { limite?: number; palavras?: string[] } = {}): Promise<ResultadoMensagens> {
+  const c = await configLeitura(); const limite = Math.max(1, Math.min(o.limite ?? 150, 400)); const alvo = (o.palavras ?? []).map(normalizar).filter(Boolean);
+  const pagina = async (n: number) => {
+    const q = JSON.stringify({ where: filtroServidor(f), order: [['createdAt', 'DESC']], perPage: POR_PAGINA, page: n });
+    const j = await chamar(c, 'GET', `/messages?query=${encodeURIComponent(q)}`) as { data?: unknown[]; total?: number } | null;
+    return { lote: listaDe<Record<string, unknown>>(j).map(paraMensagem), total: Number(j?.total ?? 0) };
+  };
+  const inicio = Date.now(); const achadas: MensagemDigisac[] = []; let varridas = 0; let total = 0; let maisAntiga: string | null = null; let proxima = 1; let fim = false;
+  const maxPaginas = alvo.length ? PAGINAS_MAX_BUSCA : Math.ceil(limite / POR_PAGINA);
+  while (!fim && proxima <= maxPaginas && achadas.length < limite && Date.now() - inicio < PRAZO_MS) {
+    const numeros = Array.from({ length: Math.min(proxima === 1 ? 1 : EM_PARALELO, maxPaginas - proxima + 1) }, (_, i) => proxima + i);
+    const lotes = await Promise.all(numeros.map(pagina)); proxima += numeros.length;
+    for (const { lote, total: t } of lotes) {
+      total = Math.max(total, t); varridas += lote.length; if (lote.length) maisAntiga = lote[lote.length - 1].quando;
+      for (const m of lote) if (!alvo.length || alvo.some((a) => normalizar(`${m.texto} ${m.arquivo ?? ''}`).includes(a))) achadas.push(m);
+      if (lote.length < POR_PAGINA) fim = true;
+    }
+    if (total && varridas >= total) fim = true;
+  }
+  const completa = fim || (!alvo.length && achadas.length >= Math.min(total, limite));
+  return { mensagens: achadas.slice(0, limite).reverse(), total: Math.max(total, varridas), varridas, completa, maisAntiga };
+}
