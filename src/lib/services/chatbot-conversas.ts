@@ -144,6 +144,8 @@ Regras:
 
 Estilo: direto, em texto simples (sem Markdown, sem asteriscos nem #), parágrafos curtos ou linhas começando com hífen. Comece pela resposta ("Não enviou", "Combinaram X") e depois dê o resumo por data. No fim, em uma linha, diga o que consultou (contato e período) e o que ficou de fora (ex.: áudios).`;
 
+const ORCAMENTO_MS = 30_000;
+
 export type RespostaChatbot = { texto: string; consultas: number };
 
 /** Responde a uma pergunta do escritório sobre as conversas. `conversa` termina na pergunta (as últimas 12 mensagens, até 1.500 caracteres cada). */
@@ -162,13 +164,16 @@ export async function perguntarChatbot(actor: Actor, conversaIn: unknown): Promi
   const pergunta = parsed.data[parsed.data.length - 1].content;
   const msgs: Anthropic.Beta.BetaMessageParam[] = parsed.data.map((m) => ({ role: m.role, content: mascararDocumentos(m.content) }));
   const total = { entrada: 0, saida: 0, cacheLeitura: 0, cacheEscrita: 0 }; let modeloUsado = modelo(); let consultas = 0; let texto = ''; let cortada = false; let recusou = false;
+  const inicio = Date.now();
   try {
     for (let rodada = 1; rodada <= MAX_RODADAS; rodada++) {
+      // O Render corta a requisição em ~100 s: passado o orçamento de tempo, a próxima rodada vai sem ferramentas e o Claude responde com o que já leu.
+      const semFerramentas = rodada === MAX_RODADAS || Date.now() - inicio > ORCAMENTO_MS;
       const r = await cliente().beta.messages.create({
         model: modelo(), max_tokens: 4000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
         thinking: { type: 'adaptive' }, output_config: { effort: esforco() },
         system: [{ type: 'text', text: INSTRUCOES.replace('{HOJE}', hoje), cache_control: { type: 'ephemeral' } }],
-        ...(rodada < MAX_RODADAS ? { tools: FERRAMENTAS as never } : {}), messages: msgs, // na última rodada sem ferramentas: o Claude precisa responder com o que leu
+        ...(!semFerramentas ? { tools: FERRAMENTAS as never } : {}), messages: msgs, // na última rodada sem ferramentas: o Claude precisa responder com o que leu
       });
       modeloUsado = r.model; total.entrada += r.usage.input_tokens ?? 0; total.saida += r.usage.output_tokens ?? 0;
       total.cacheLeitura += r.usage.cache_read_input_tokens ?? 0; total.cacheEscrita += r.usage.cache_creation_input_tokens ?? 0;
@@ -177,7 +182,7 @@ export async function perguntarChatbot(actor: Actor, conversaIn: unknown): Promi
       if (r.stop_reason !== 'tool_use' || !pedidos.length) {
         texto = r.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map((b) => b.text).join('\n').trim(); cortada = r.stop_reason === 'max_tokens'; break;
       }
-      if (rodada === MAX_RODADAS) break;
+      if (semFerramentas) break;
       msgs.push({ role: 'assistant', content: r.content as never });
       const resultados: Anthropic.Beta.BetaToolResultBlockParam[] = [];
       for (const p of pedidos) {

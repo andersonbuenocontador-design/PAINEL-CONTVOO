@@ -42,7 +42,9 @@ export function ChatBotConversas() {
   const enviar = async (pergunta: string) => {
     const t = pergunta.trim(); if (!t || enviando) return;
     const nova: Msg[] = [...msgs, { role: 'user', content: t.slice(0, 1500) }]; setMsgs(nova); setTexto(''); setErro(null); setEnviando(true);
-    const r = await acaoPerguntarChatbot(nova.slice(-12).map((m) => ({ ...m, content: m.content.slice(0, 1500) })));
+    let r: Awaited<ReturnType<typeof acaoPerguntarChatbot>>;
+    try { r = await acaoPerguntarChatbot(nova.slice(-12).map((m) => ({ ...m, content: m.content.slice(0, 1500) }))); }
+    catch { r = { ok: false, erro: 'A consulta demorou demais ou a conexão caiu. Tente de novo, de preferência com uma pergunta mais específica (um cliente e um período menor).' }; }
     setEnviando(false);
     if (r.ok) setMsgs([...nova, { role: 'assistant', content: r.texto }]); else setErro(r.erro);
   };
