@@ -96,7 +96,7 @@ describe('Chat Bot das conversas (escritório)', () => {
     expect(r).toEqual({ texto: 'Não enviou. Em 24/02 ele disse que a contabilidade antiga nunca fez.', consultas: 2 });
     expect(pedidos.length).toBe(3);
     expect(pedidos[0]).toMatchObject({ model: 'claude-opus-5-5', betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default', thinking: { type: 'adaptive' } });
-    expect(pedidos[0].tools.map((t: { name: string }) => t.name)).toEqual(['buscar_contatos', 'ler_conversa', 'buscar_mensagens']);
+    expect(pedidos[0].tools.map((t: { name: string }) => t.name)).toEqual(['buscar_contatos', 'ler_conversa', 'buscar_mensagens', 'tarefas_gclick', 'detalhe_tarefa_gclick']);
     expect(pedidos[0].system[0].text).toMatch(/Você é o Chat Bot da Contvoo/); expect(pedidos[0].system[0].text).toMatch(/data de hoje é \d{4}-\d{2}-\d{2}/);
     expect(resultados(1)[0].content).toContain(`id ${ALFA} | PADARIA ALFA LTDA - ZÉ`); expect(resultados(1)[0].content).not.toContain('Maria');
     const conversa = resultados(2)[0].content;
